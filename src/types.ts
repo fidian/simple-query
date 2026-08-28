@@ -1,12 +1,20 @@
 /**
- * A single search word. `quoted` changes what it matches, not just how it was
- * written: an unquoted term matches a word prefix, a quoted term matches a
- * whole word.
+ * A single search word.
+ *
+ * `prefix` is what decides whether this matches a word prefix or a whole word,
+ * and it is positional: only the last unquoted word in a query gets the
+ * implicit trailing wildcard, because that is the word the user is still
+ * typing. `FIRST TES` therefore means the whole word FIRST followed by
+ * anything starting with TES.
+ *
+ * An explicit trailing `*` sets it anywhere in the query; quoting always
+ * clears it.
  */
 export interface TermNode {
     type: 'term';
     value: string;
     quoted: boolean;
+    prefix: boolean;
 }
 
 /**

@@ -13,12 +13,14 @@ import { Token, tokenize } from './tokenize';
  */
 class Parser {
     #index = 0;
+    readonly #lastBareTerm: number;
     readonly #query: string;
     readonly #tokens: Token[];
 
     constructor(query: string, tokens: Token[]) {
         this.#query = query;
         this.#tokens = tokens;
+        this.#lastBareTerm = lastBareTermPosition(tokens);
     }
 
     parse(): Ast | null {
@@ -150,6 +152,11 @@ class Parser {
                 type: 'term',
                 value: token.value,
                 quoted: token.quoted,
+                // Only the word the user is still typing grows a wildcard.
+                prefix:
+                    !token.quoted &&
+                    (token.value.endsWith('*') ||
+                        token.position === this.#lastBareTerm),
             };
         }
 
@@ -176,6 +183,28 @@ class Parser {
             token.position,
         );
     }
+}
+
+/**
+ * Where the query's final word starts, or -1 when that word is quoted or the
+ * query has no words at all.
+ *
+ * It has to be the last term outright rather than the last *unquoted* one. In
+ * `a "b"` the word the user is still typing is the quoted one, which asked for
+ * an exact match; reaching past it to loosen `a` would change the meaning of a
+ * word they had already finished. Trailing parentheses are skipped, so the
+ * last word in `(a b)` still counts.
+ */
+function lastBareTermPosition(tokens: Token[]): number {
+    for (let index = tokens.length - 1; index >= 0; index -= 1) {
+        const token = tokens[index];
+
+        if (token && token.kind === 'term') {
+            return token.quoted ? -1 : token.position;
+        }
+    }
+
+    return -1;
 }
 
 /**

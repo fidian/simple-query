@@ -1,16 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import { Query } from 'mingo';
-import { parse, toMongo, toPredicate } from '../src/index';
+import { parse, sqliteRegexp, toMongo, toPredicate, toSql } from '../src/index';
 import { FieldSpec } from '../src/types';
 
 /**
  * The reason this package exists.
  *
- * Every case below runs twice: once through `toPredicate` in the browser-side
- * form, and once through `toMongo` evaluated by mingo, an independent
- * implementation of MongoDB's query language. If the two backends ever drift,
- * a case fails here rather than as a user noticing that the same search gives
- * different answers on two screens.
+ * Every case below runs three times: through `toPredicate`, through `toMongo`
+ * evaluated by mingo (an independent implementation of MongoDB's query
+ * language), and through `toSql` executed by a real SQLite database. If the
+ * backends ever drift, a case fails here rather than as a user noticing that
+ * the same search gives different answers on two screens.
  */
 
 const FIELDS: FieldSpec = {
@@ -82,7 +83,7 @@ const CASES: { query: string; expected: number[]; why: string }[] = [
     {
         query: 'TES',
         expected: [1, 2, 3, 5],
-        why: 'a bare term carries an implicit trailing wildcard, so it matches TEST, tests and Testing',
+        why: 'the last word carries an implicit trailing wildcard, so it matches TEST, tests and Testing',
     },
     {
         query: '"TES"',
@@ -92,7 +93,7 @@ const CASES: { query: string; expected: number[]; why: string }[] = [
     {
         query: 'TES*',
         expected: [1, 2, 3, 5],
-        why: 'an explicit trailing wildcard is what a bare term already does',
+        why: 'an explicit trailing wildcard is what the last word already does',
     },
     {
         query: '*EST',
@@ -101,12 +102,12 @@ const CASES: { query: string; expected: number[]; why: string }[] = [
     },
     {
         query: 'TEST YORK',
-        expected: [1, 5],
-        why: 'adjacent terms are an implicit AND across the whole row',
+        expected: [1],
+        why: 'adjacent terms are an implicit AND, and only YORK is wildcarded, so Testing York misses',
     },
     {
         query: 'TEST AND YORK',
-        expected: [1, 5],
+        expected: [1],
         why: 'explicit AND agrees with the implicit form',
     },
     {
@@ -121,13 +122,13 @@ const CASES: { query: string; expected: number[]; why: string }[] = [
     },
     {
         query: '(TEST AND YORK) OR Boston',
-        expected: [1, 2, 5],
+        expected: [1, 2],
         why: 'a parenthesized group followed by more input parses, unlike the port source',
     },
     {
         query: 'NOT (TEST OR Boston)',
-        expected: [3, 4],
-        why: 'negation distributes over a group',
+        expected: [3, 4, 5],
+        why: 'negation distributes over a group; Testing survives because TEST is anchored here',
     },
     { query: 'name:Tyler', expected: [2], why: 'a tag scopes a term to a field' },
     {
@@ -161,9 +162,19 @@ const CASES: { query: string; expected: number[]; why: string }[] = [
         why: 'a dotted path resolves the same way in both backends',
     },
     {
-        query: 'name:Tes location:Austin',
+        query: 'name:Testing location:Austin',
         expected: [5],
         why: 'two tagged terms combine with the implicit AND',
+    },
+    {
+        query: 'Test York',
+        expected: [1],
+        why: 'Test is not the last word, so it is anchored and does not reach Testing',
+    },
+    {
+        query: 'York Test',
+        expected: [1, 5],
+        why: 'the same two words the other way round: now Test is wildcarded and Testing matches',
     },
     {
         query: 'Thomas OR (Tyler AND Boston)',
@@ -197,6 +208,50 @@ const CASES: { query: string; expected: number[]; why: string }[] = [
     },
 ];
 
+/**
+ * The same fields as a flat table. A dotted path means a nested document to
+ * MongoDB but a qualified column to SQL, so the SQL side maps `worked` to a
+ * real column instead.
+ */
+const SQL_FIELDS: FieldSpec = {
+    searchable: ['name', 'location', 'notes'],
+    taggable: {
+        name: 'name',
+        location: 'location',
+        notes: 'notes',
+        code: 'shortCode',
+        worked: 'hoursWorked',
+    },
+};
+
+let database: DatabaseSync;
+
+beforeAll(() => {
+    database = new DatabaseSync(':memory:');
+    database.function('regexp', sqliteRegexp);
+    database.exec(
+        'CREATE TABLE person (id INTEGER, name TEXT, location TEXT,' +
+            ' notes TEXT, shortCode TEXT, hoursWorked TEXT)',
+    );
+
+    const insert = database.prepare(
+        'INSERT INTO person VALUES (?, ?, ?, ?, ?, ?)',
+    );
+
+    for (const row of ROWS) {
+        // Empty notes go in as NULL rather than '', so the generated SQL has
+        // to survive three-valued logic to agree with the other backends.
+        insert.run(
+            row._id,
+            row.name,
+            row.location,
+            row.notes === '' ? null : row.notes,
+            row.shortCode,
+            row.hours.worked,
+        );
+    }
+});
+
 function viaPredicate(query: string): number[] {
     const matches = toPredicate<Row>(parse(query), { fields: FIELDS });
 
@@ -210,20 +265,33 @@ function viaMongo(query: string): number[] {
     return ROWS.filter((row) => compiled.test(row)).map((row) => row._id);
 }
 
+function viaSqlite(query: string): number[] {
+    const { text, values } = toSql(parse(query), SQL_FIELDS, {
+        dialect: 'sqlite',
+    });
+    const rows = database
+        .prepare(`SELECT id FROM person WHERE ${text} ORDER BY id`)
+        .all(...values) as { id: number }[];
+
+    return rows.map((row) => row.id);
+}
+
 describe('shared semantics', () => {
     for (const testCase of CASES) {
         it(`${JSON.stringify(testCase.query)} — ${testCase.why}`, () => {
             expect(viaPredicate(testCase.query)).toEqual(testCase.expected);
             expect(viaMongo(testCase.query)).toEqual(testCase.expected);
+            expect(viaSqlite(testCase.query)).toEqual(testCase.expected);
         });
     }
 
-    it('never lets the two backends disagree', () => {
+    it('never lets the backends disagree', () => {
         for (const testCase of CASES) {
-            expect(
-                viaMongo(testCase.query),
-                `backends disagree on ${JSON.stringify(testCase.query)}`,
-            ).toEqual(viaPredicate(testCase.query));
+            const label = `backends disagree on ${JSON.stringify(testCase.query)}`;
+            const predicate = viaPredicate(testCase.query);
+
+            expect(viaMongo(testCase.query), label).toEqual(predicate);
+            expect(viaSqlite(testCase.query), label).toEqual(predicate);
         }
     });
 });

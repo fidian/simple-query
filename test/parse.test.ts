@@ -2,10 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { ParseError, parse } from '../src/index';
 import { Ast } from '../src/types';
 
-const term = (value: string, quoted = false): Ast => ({
+/** An unquoted word that ends the query, so it matches a prefix. */
+const last = (value: string): Ast => ({
     type: 'term',
     value,
-    quoted,
+    quoted: false,
+    prefix: true,
+});
+
+/** An unquoted word with another word after it, so it matches a whole word. */
+const word = (value: string): Ast => ({
+    type: 'term',
+    value,
+    quoted: false,
+    prefix: false,
+});
+
+/** A quoted term, which never grows a wildcard. */
+const phrase = (value: string): Ast => ({
+    type: 'term',
+    value,
+    quoted: true,
+    prefix: false,
 });
 
 describe('parse', () => {
@@ -15,23 +33,23 @@ describe('parse', () => {
     });
 
     it('reads a bare term', () => {
-        expect(parse('hello')).toEqual(term('hello'));
+        expect(parse('hello')).toEqual(last('hello'));
     });
 
     it('reads a quoted term', () => {
-        expect(parse('"hello world"')).toEqual(term('hello world', true));
+        expect(parse('"hello world"')).toEqual(phrase('hello world'));
     });
 
     it('unescapes inside a quoted term', () => {
-        expect(parse('"a \\"b\\" c"')).toEqual(term('a "b" c', true));
-        expect(parse('"back\\\\slash"')).toEqual(term('back\\slash', true));
+        expect(parse('"a \\"b\\" c"')).toEqual(phrase('a "b" c'));
+        expect(parse('"back\\\\slash"')).toEqual(phrase('back\\slash'));
     });
 
     it('joins adjacent terms with an implicit AND', () => {
         expect(parse('a b')).toEqual({
             type: 'and',
-            left: term('a'),
-            right: term('b'),
+            left: word('a'),
+            right: last('b'),
         });
     });
 
@@ -44,16 +62,16 @@ describe('parse', () => {
     it('binds AND tighter than OR', () => {
         expect(parse('a OR b AND c')).toEqual({
             type: 'or',
-            left: term('a'),
-            right: { type: 'and', left: term('b'), right: term('c') },
+            left: word('a'),
+            right: { type: 'and', left: word('b'), right: last('c') },
         });
     });
 
     it('binds NOT tighter than AND', () => {
         expect(parse('NOT a b')).toEqual({
             type: 'and',
-            left: { type: 'not', operand: term('a') },
-            right: term('b'),
+            left: { type: 'not', operand: word('a') },
+            right: last('b'),
         });
     });
 
@@ -61,7 +79,7 @@ describe('parse', () => {
         expect(parse('name:Tyler')).toEqual({
             type: 'scope',
             field: 'name',
-            operand: term('Tyler'),
+            operand: last('Tyler'),
         });
     });
 
@@ -69,7 +87,7 @@ describe('parse', () => {
         expect(parse('name:"Tyler"')).toEqual({
             type: 'scope',
             field: 'name',
-            operand: term('Tyler', true),
+            operand: phrase('Tyler'),
         });
     });
 
@@ -77,7 +95,7 @@ describe('parse', () => {
         expect(parse('name:(NOT "Tyler")')).toEqual({
             type: 'scope',
             field: 'name',
-            operand: { type: 'not', operand: term('Tyler', true) },
+            operand: { type: 'not', operand: phrase('Tyler') },
         });
     });
 
@@ -85,13 +103,69 @@ describe('parse', () => {
         expect(parse('hours.worked:40')).toEqual({
             type: 'scope',
             field: 'hours.worked',
-            operand: term('40'),
+            operand: last('40'),
         });
     });
 
     it('does not treat a leading digit as a tag', () => {
         // 12:30 is a time, not a tag named "12".
-        expect(parse('12:30')).toEqual(term('12:30'));
+        expect(parse('12:30')).toEqual(last('12:30'));
+    });
+
+    describe('the trailing wildcard is positional', () => {
+        it('gives it to the last word only', () => {
+            // "FIRST TES" is treated as "FIRST TES*".
+            expect(parse('FIRST TES')).toEqual({
+                type: 'and',
+                left: word('FIRST'),
+                right: last('TES'),
+            });
+        });
+
+        it('follows the query text, not the tree shape', () => {
+            // c is last in the query even though the group parses first.
+            expect(parse('(a OR b) c')).toEqual({
+                type: 'and',
+                left: { type: 'or', left: word('a'), right: word('b') },
+                right: last('c'),
+            });
+        });
+
+        it('marks a word inside a group when it ends the query', () => {
+            expect(parse('a (b OR c)')).toEqual({
+                type: 'and',
+                left: word('a'),
+                right: { type: 'or', left: word('b'), right: last('c') },
+            });
+        });
+
+        it('gives it to a tagged value that ends the query', () => {
+            expect(parse('a name:Tes')).toEqual({
+                type: 'and',
+                left: word('a'),
+                right: {
+                    type: 'scope',
+                    field: 'name',
+                    operand: last('Tes'),
+                },
+            });
+        });
+
+        it('skips a trailing quoted term, leaving no word wildcarded', () => {
+            expect(parse('a "b"')).toEqual({
+                type: 'and',
+                left: word('a'),
+                right: phrase('b'),
+            });
+        });
+
+        it('keeps an explicit wildcard on an earlier word', () => {
+            expect(parse('a* b')).toEqual({
+                type: 'and',
+                left: { ...word('a*'), prefix: true },
+                right: last('b'),
+            });
+        });
     });
 
     describe('regressions from the implementation this was ported from', () => {
@@ -100,8 +174,8 @@ describe('parse', () => {
             // tree.operation, so every OR fell through to AND.
             expect(parse('a OR b')).toEqual({
                 type: 'or',
-                left: term('a'),
-                right: term('b'),
+                left: word('a'),
+                right: last('b'),
             });
         });
 
@@ -111,8 +185,8 @@ describe('parse', () => {
             expect(() => parse('(a AND b) OR c')).not.toThrow();
             expect(parse('(a AND b) OR c')).toEqual({
                 type: 'or',
-                left: { type: 'and', left: term('a'), right: term('b') },
-                right: term('c'),
+                left: { type: 'and', left: word('a'), right: word('b') },
+                right: last('c'),
             });
         });
 
@@ -152,26 +226,26 @@ describe('parse', () => {
             }
         });
     });
-});
 
-describe('parse edge cases', () => {
-    it('rejects an empty group', () => {
-        expect(() => parse('()')).toThrow(/Expected a search term/);
-    });
+    describe('edge cases', () => {
+        it('rejects an empty group', () => {
+            expect(() => parse('()')).toThrow(/Expected a search term/);
+        });
 
-    it('rejects a quoted string ending in a dangling escape', () => {
-        expect(() => parse('"a\\')).toThrow(/Unclosed quoted string/);
-    });
+        it('rejects a quoted string ending in a dangling escape', () => {
+            expect(() => parse('"a\\')).toThrow(/Unclosed quoted string/);
+        });
 
-    it('unwraps a redundant group', () => {
-        expect(parse('((a))')).toEqual(term('a'));
-    });
+        it('unwraps a redundant group', () => {
+            expect(parse('((a))')).toEqual(last('a'));
+        });
 
-    it('handles a tag inside a group', () => {
-        expect(parse('(name:a)')).toEqual({
-            type: 'scope',
-            field: 'name',
-            operand: term('a'),
+        it('handles a tag inside a group', () => {
+            expect(parse('(name:a)')).toEqual({
+                type: 'scope',
+                field: 'name',
+                operand: last('a'),
+            });
         });
     });
 });

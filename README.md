@@ -1,29 +1,34 @@
 # @fidian/simple-query
 
-A small search query language that compiles to **both** a JavaScript predicate
-and a MongoDB filter, so a client and a server can agree on what a search means.
+A small search query language that compiles to a JavaScript predicate, a
+MongoDB filter, **and** a SQL clause, so every layer of an application agrees on
+what a search means.
 
 The problem it solves: a table that pages on the server and a table that pages
 in the browser should answer a search the same way. Reimplementing the matching
-rules on each side guarantees they eventually disagree. Here both backends build
-their matching from one shared function, so agreement is structural rather than
-a thing tests hope for.
+rules on each side guarantees they eventually disagree. Here every backend
+builds its matching from one shared function, so agreement is structural rather
+than a thing tests hope for.
 
 ```bash
 npm install @fidian/simple-query
 ```
 
 ```typescript
-import { parse, toMongo, toPredicate } from '@fidian/simple-query';
+import { parse, toMongo, toPredicate, toSql } from '@fidian/simple-query';
 
 const fields = { searchable: ['firstName', 'lastName', 'city'] };
 const ast = parse('TEST YORK');
 
-// On the server
-collection.find(toMongo(ast, fields));
-
 // In the browser
 rows.filter(toPredicate(ast, { fields }));
+
+// On a MongoDB server
+collection.find(toMongo(ast, fields));
+
+// On a SQL server
+const { text, values } = toSql(ast, fields, { dialect: 'postgres' });
+client.query(`SELECT * FROM person WHERE ${text}`, values);
 ```
 
 ## The language
@@ -31,8 +36,9 @@ rows.filter(toPredicate(ast, { fields }));
 | Query | Meaning |
 | --- | --- |
 | `TES` | A word starting with TES. **Matches TEST.** |
+| `FIRST TES` | The whole word FIRST, and anything starting with TES. |
 | `"TES"` | The whole word TES. Does not match TEST. |
-| `TES*` | Identical to `TES` — the trailing wildcard is already implied. |
+| `TES*` | An explicit prefix, valid anywhere in the query. |
 | `*EST` | Ends the leading anchor, so this is a substring match. |
 | `T*T` | An interior wildcard, spanning word characters. |
 | `a b` | Both, on the same record. |
@@ -53,6 +59,24 @@ There are no comparison operators. `<` and `>` are ordinary characters, on the
 view that ranges belong in a structured filter where the field's type is known,
 not in a free-text box.
 
+### Only the last word grows a wildcard
+
+`TES` matches TEST, but `TES YORK` does **not** — because there TES is a word
+the user finished typing, and only the final word is still in progress. This is
+what makes a search box feel right as you type without loosening the words
+behind the cursor.
+
+```
+TES          ->  \bTES              a prefix
+FIRST TES    ->  \bFIRST\b  \bTES   FIRST is exact, TES is a prefix
+TES FIRST    ->  \bTES\b  \bFIRST   the other way round
+TES*  YORK   ->  \bTES  \bYORK      an explicit * works anywhere
+a "b"        ->  \ba\b  \bb\b       a quoted last word wildcards nothing
+```
+
+The rule follows the query text rather than the parse tree, so in
+`(a OR b) c` it is `c` that gets the wildcard.
+
 ### Bare terms and tags
 
 A bare term is checked against every field named in `searchable`. A tagged term
@@ -66,7 +90,7 @@ const fields = {
         name: 'name',
         notes: 'notes',
         code: 'shortCode',        // a friendlier name
-        worked: 'hours.worked',   // a nested path
+        worked: 'hours.worked',   // nested in Mongo, qualified in SQL
     },
 };
 ```
@@ -79,21 +103,16 @@ this is deliberate.
 
 ### `parse(query: string): Ast | null`
 
-Returns `null` for an empty or whitespace-only query. Both compilers read that
+Returns `null` for an empty or whitespace-only query. Every compiler reads that
 as "match everything", so a blank search box needs no special handling.
 
 Throws `ParseError` with a `position` pointing into the original string.
-
-### `toMongo(ast: Ast | null, fields: FieldSpec): MongoFilter`
-
-Returns a plain, JSON-serializable filter document — `$regex` as a string with
-`$options`, so it reads sensibly in a log.
 
 ### `toPredicate(ast, options?): (row) => boolean`
 
 ```typescript
 toPredicate(ast, {
-    fields,                          // pass the same spec as toMongo
+    fields,                          // pass the same spec as the others
     normalize: (row) => ({           // decide how non-strings read
         enabled: String(row.enabled),   // false   -> "false"
         name: row.name,
@@ -107,9 +126,64 @@ A tagged term coerces numbers, booleans and dates on its own.
 
 Omitting `fields` puts the predicate in an ad-hoc mode: a bare term scans every
 top-level string value and any tag is allowed. Convenient for matching loose
-objects, but pass `fields` whenever the results must line up with `toMongo`.
+objects, but pass `fields` whenever the results must line up with the others.
+
+### `toMongo(ast, fields): MongoFilter`
+
+Returns a plain, JSON-serializable filter document — `$regex` as a string with
+`$options`, so it reads sensibly in a log.
+
+### `toSql(ast, fields, options): { text, values }`
+
+`text` is a boolean expression ready for a `WHERE` clause; `values` are its bind
+parameters, in order. Search text is never interpolated into the SQL, and column
+names come from the field spec rather than from the query, so a tag can only
+ever select among the fields you declared.
+
+```typescript
+toSql(ast, fields, {
+    dialect: 'postgres',   // 'postgres' | 'mysql' | 'sqlite'
+    table: 'person',       // optional, qualifies unqualified columns
+    parameterOffset: 1,    // where $1, $2, ... start
+});
+```
+
+A dotted path is read as a qualified column, so `hours.worked` becomes
+`"hours"."worked"` — the natural SQL reading, and different from the nested
+document MongoDB sees. Map such fields to real columns in the spec when the two
+schemas differ.
+
+| Dialect | Comparison | Placeholders |
+| --- | --- | --- |
+| `postgres` | `col ~* $1` | `$1`, `$2`, … |
+| `mysql` | `REGEXP_LIKE(col, ?, 'i')` | `?` |
+| `sqlite` | `col REGEXP ?` | `?` |
+
+**SQLite has no built-in `REGEXP`** — the operator calls a function the
+application supplies. Register the one exported here and SQLite matches exactly
+what the other backends do:
+
+```typescript
+import { DatabaseSync } from 'node:sqlite';
+import { sqliteRegexp } from '@fidian/simple-query';
+
+const db = new DatabaseSync('app.db');
+db.function('regexp', sqliteRegexp);
+```
 
 ## Notes
+
+**PostgreSQL regular expressions are POSIX, not Perl.** There `\b` means a
+*backspace character*, so a Perl-flavored pattern does not merely behave
+differently, it matches nothing. The Postgres dialect emits `\m` and `\M` — the
+real word anchors, and more precise than `\b` besides — and spells the word
+class as `[[:alnum:]_']`.
+
+**Every SQL comparison is wrapped in `COALESCE(..., FALSE)`.** SQL's
+three-valued logic would otherwise change what `NOT` means: a null column makes
+the comparison null, `NOT null` is null, and the row silently drops out. The
+other two backends treat a missing value as "does not match", so negating it has
+to include that row.
 
 Regular expressions are built without the `g` flag. A global expression carries
 `lastIndex` between calls, so reusing one across rows makes `test` return
@@ -117,11 +191,11 @@ different answers for identical input.
 
 `toMongo` uses `$nor` for negation rather than `$not`, because `$not` cannot
 wrap a whole expression and because `$nor` also treats a missing field as "does
-not match" — which is how the predicate behaves.
+not match".
 
-Word boundaries are ASCII in both JavaScript and MongoDB's default regular
-expression mode, so the two agree on ASCII input. Non-ASCII word characters are
-outside what this has been verified against.
+Word boundaries are ASCII in JavaScript, MongoDB and the SQL engines here, so
+they agree on ASCII input. Non-ASCII word characters are outside what this has
+been verified against.
 
 ## Development
 
@@ -132,9 +206,13 @@ npm run build
 ```
 
 The suite in `test/semantics.test.ts` is the important one. It runs a shared
-corpus through `toPredicate` and through `toMongo`, evaluating the latter with
-[mingo](https://github.com/kofrasa/mingo) — an independent implementation of
-MongoDB's query language — and fails if the two ever disagree.
+corpus of queries through all three backends — `toPredicate` directly, `toMongo`
+via [mingo](https://github.com/kofrasa/mingo) (an independent implementation of
+MongoDB's query language), and `toSql` against a real SQLite database — and
+fails if any of them ever disagree.
+
+PostgreSQL and MySQL output is generated from their documented syntax but is not
+executed by the test suite; only SQLite runs live.
 
 ## License
 

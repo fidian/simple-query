@@ -47,15 +47,17 @@ describe('toMongo', () => {
     });
 
     it('builds $and and $or', () => {
+        // Only the last word carries the implicit wildcard, so `a` is anchored
+        // at both ends and `b` is not.
         expect(toMongo(parse('a AND b'), ONE)).toEqual({
             $and: [
-                { name: { $regex: '\\ba', $options: 'i' } },
+                { name: { $regex: '\\ba\\b', $options: 'i' } },
                 { name: { $regex: '\\bb', $options: 'i' } },
             ],
         });
         expect(toMongo(parse('a OR b'), ONE)).toEqual({
             $or: [
-                { name: { $regex: '\\ba', $options: 'i' } },
+                { name: { $regex: '\\ba\\b', $options: 'i' } },
                 { name: { $regex: '\\bb', $options: 'i' } },
             ],
         });
