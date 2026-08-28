@@ -1,0 +1,50 @@
+{
+    "name": "@fidian/simple-query",
+    "version": "0.1.0",
+    "description": "A small human-friendly search query language that compiles to both a JavaScript predicate and a MongoDB filter, so a client and a server can agree on what a search means.",
+    "keywords": [
+        "search",
+        "query",
+        "parser",
+        "mongodb",
+        "filter",
+        "wildcard"
+    ],
+    "license": "MIT",
+    "author": "Tyler Akins",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/fidian/simple-query.git"
+    },
+    "homepage": "https://github.com/fidian/simple-query",
+    "type": "module",
+    "main": "dist/simple-query.cjs",
+    "module": "dist/simple-query.js",
+    "types": "dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/simple-query.js",
+            "require": "./dist/simple-query.cjs"
+        }
+    },
+    "files": [
+        "dist",
+        "LICENSE",
+        "README.md"
+    ],
+    "scripts": {
+        "build": "rm -rf dist && vite build && tsc --emitDeclarationOnly",
+        "reinstall": "rm -rf node_modules/ package-lock.json && npm install",
+        "test": "vitest run",
+        "test:coverage": "vitest run --coverage",
+        "test:watch": "vitest"
+    },
+    "devDependencies": {
+        "@vitest/coverage-v8": "^3.2.7",
+        "mingo": "^7.2.4",
+        "typescript": "^5.9.3",
+        "vite": "^7.2.4",
+        "vitest": "^3.2.4"
+    }
+}
