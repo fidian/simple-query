@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { UnknownFieldError, parse, sqliteRegexp, toSql } from '../src/index';
 import { FieldSpec } from '../src/types';
 
+const START = "(^|[^\\w_'])";
+const END = "([^\\w_']|$)";
+
 const ONE: FieldSpec = { searchable: ['name'] };
 const MANY: FieldSpec = {
     searchable: ['name', 'code'],
@@ -32,11 +35,11 @@ describe('toSql', () => {
         expect(result.text).not.toContain('person');
         expect(result.text).not.toContain('--');
         expect(result.values).toEqual([
-            '\\mx;',
-            '\\mDROP\\M',
-            '\\mTABLE\\M',
-            '\\mperson\\M',
-            '\\-\\-',
+            `${START}x${END}`,
+            `${START}DROP${END}`,
+            `${START}TABLE${END}`,
+            `${START}person${END}`,
+            '',
         ]);
     });
 
@@ -46,14 +49,14 @@ describe('toSql', () => {
         expect(result.text).toBe(
             '(COALESCE("name" ~* $1, FALSE) OR COALESCE("code" ~* $2, FALSE))',
         );
-        expect(result.values).toEqual(['\\mTES', '\\mTES']);
+        expect(result.values).toEqual([`${START}TES`, `${START}TES`]);
     });
 
     it('narrows a tagged term to one column', () => {
         expect(toSql(parse('name:TES'), MANY, { dialect: 'postgres' })).toEqual(
             {
                 text: 'COALESCE("name" ~* $1, FALSE)',
-                values: ['\\mTES'],
+                values: [`${START}TES`],
             },
         );
     });
@@ -83,7 +86,7 @@ describe('toSql', () => {
         expect(result.text).toBe(
             '(COALESCE("name" ~* $5, FALSE) AND COALESCE("name" ~* $6, FALSE))',
         );
-        expect(result.values).toEqual(['\\ma\\M', '\\mb']);
+        expect(result.values).toEqual([`${START}a${END}`, `${START}b`]);
     });
 
     it('escapes a quote inside an identifier', () => {
@@ -126,30 +129,34 @@ describe('toSql', () => {
     });
 
     describe('dialects', () => {
-        it('uses POSIX word anchors for PostgreSQL', () => {
-            // \b is a backspace character in POSIX regular expressions, so a
-            // Perl-flavored pattern would match nothing at all here.
+        it('uses the POSIX match operator for PostgreSQL', () => {
             const result = toSql(parse('a b'), ONE, { dialect: 'postgres' });
 
-            expect(result.values).toEqual(['\\ma\\M', '\\mb']);
             expect(result.text).toContain('~*');
+            expect(result.values).toEqual([`${START}a${END}`, `${START}b`]);
         });
 
-        it('uses REGEXP_LIKE and Perl anchors for MySQL', () => {
-            const result = toSql(parse('a b'), ONE, { dialect: 'mysql' });
+        it('uses REGEXP_INSTR for Redshift, with PostgreSQL placeholders', () => {
+            // Redshift is reached through the PostgreSQL driver, so the
+            // placeholders match even though the comparison does not.
+            expect(toSql(parse('a'), ONE, { dialect: 'redshift' })).toEqual({
+                text: "COALESCE(REGEXP_INSTR(\"name\", $1, 1, 1, 0, 'i') != 0, FALSE)",
+                values: [`${START}a`],
+            });
+        });
 
-            expect(result.text).toBe(
-                "(COALESCE(REGEXP_LIKE(`name`, ?, 'i'), FALSE) AND" +
-                    " COALESCE(REGEXP_LIKE(`name`, ?, 'i'), FALSE))",
-            );
-            expect(result.values).toEqual(['\\ba\\b', '\\bb']);
+        it('uses REGEXP_LIKE for MySQL', () => {
+            expect(toSql(parse('a'), ONE, { dialect: 'mysql' })).toEqual({
+                text: "COALESCE(REGEXP_LIKE(`name`, ?, 'i'), FALSE)",
+                values: [`${START}a`],
+            });
         });
 
         it('uses the REGEXP operator for SQLite', () => {
-            const result = toSql(parse('a'), ONE, { dialect: 'sqlite' });
-
-            expect(result.text).toBe('COALESCE("name" REGEXP ?, FALSE)');
-            expect(result.values).toEqual(['\\ba']);
+            expect(toSql(parse('a'), ONE, { dialect: 'sqlite' })).toEqual({
+                text: 'COALESCE("name" REGEXP ?, FALSE)',
+                values: [`${START}a`],
+            });
         });
 
         it('escapes a backtick inside a MySQL identifier', () => {
@@ -158,6 +165,69 @@ describe('toSql', () => {
                     dialect: 'mysql',
                 }).text,
             ).toContain('`we``ird`');
+        });
+
+        it('sends the same pattern to every dialect', () => {
+            const dialects = ['postgres', 'redshift', 'mysql', 'sqlite'] as const;
+            const values = dialects.map(
+                (dialect) => toSql(parse('a-b c'), ONE, { dialect }).values,
+            );
+
+            for (const value of values) {
+                expect(value).toEqual(values[0]);
+            }
+        });
+    });
+
+    describe('LIKE matching', () => {
+        it('pads the column and folds case explicitly', () => {
+            // LIKE folds case in SQLite, not in PostgreSQL, and by collation
+            // in MySQL, so neither side is left to the engine.
+            expect(
+                toSql(parse('a'), ONE, {
+                    dialect: 'postgres',
+                    matching: 'like',
+                }),
+            ).toEqual({
+                text: `COALESCE(LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!', FALSE)`,
+                values: ['% a%'],
+            });
+        });
+
+        it('uses CONCAT for MySQL, where || is a logical OR', () => {
+            expect(
+                toSql(parse('a'), ONE, { dialect: 'mysql', matching: 'like' })
+                    .text,
+            ).toBe(
+                "COALESCE(LOWER(CONCAT(' ', `name`, ' ')) LIKE ? ESCAPE '!', FALSE)",
+            );
+        });
+
+        it('anchors a word with spaces and opens a prefix', () => {
+            expect(
+                toSql(parse('FIRST TES'), ONE, {
+                    dialect: 'sqlite',
+                    matching: 'like',
+                }).values,
+            ).toEqual(['% first %', '% tes%']);
+        });
+
+        it('pads with || for Redshift, as for PostgreSQL', () => {
+            expect(
+                toSql(parse('a'), ONE, { dialect: 'redshift', matching: 'like' })
+                    .text,
+            ).toBe(
+                `COALESCE(LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!', FALSE)`,
+            );
+        });
+
+        it('escapes LIKE metacharacters in the search text', () => {
+            expect(
+                toSql(parse('a_b other'), ONE, {
+                    dialect: 'sqlite',
+                    matching: 'like',
+                }).values[0],
+            ).toBe('% a!_b %');
         });
     });
 
@@ -177,7 +247,11 @@ describe('toSql', () => {
                 dialect: 'postgres',
             });
 
-            expect(result.values).toEqual(['\\mone\\M', '\\mtwo\\M', '\\mthree']);
+            expect(result.values).toEqual([
+                `${START}one${END}`,
+                `${START}two${END}`,
+                `${START}three`,
+            ]);
             expect(result.text.indexOf('$1')).toBeLessThan(
                 result.text.indexOf('$2'),
             );
@@ -187,16 +261,16 @@ describe('toSql', () => {
 
 describe('sqliteRegexp', () => {
     it('matches the way the other backends do', () => {
-        expect(sqliteRegexp('\\bTES', 'TEST')).toBe(1);
-        expect(sqliteRegexp('\\bTES\\b', 'TEST')).toBe(0);
+        expect(sqliteRegexp(`${START}TES`, 'TEST')).toBe(1);
+        expect(sqliteRegexp(`${START}TES${END}`, 'TEST')).toBe(0);
     });
 
     it('is case insensitive', () => {
-        expect(sqliteRegexp('\\btes', 'TEST')).toBe(1);
+        expect(sqliteRegexp(`${START}tes`, 'TEST')).toBe(1);
     });
 
     it('passes null through so the generated COALESCE decides', () => {
-        expect(sqliteRegexp('\\ba', null)).toBeNull();
+        expect(sqliteRegexp(`${START}a`, null)).toBeNull();
         expect(sqliteRegexp(null, 'a')).toBeNull();
     });
 });
@@ -205,7 +279,7 @@ describe('toSql field resolution', () => {
     it('lets a tag name a searchable column with no taggable map', () => {
         expect(toSql(parse('name:x'), ONE, { dialect: 'sqlite' })).toEqual({
             text: 'COALESCE("name" REGEXP ?, FALSE)',
-            values: ['\\bx'],
+            values: [`${START}x`],
         });
     });
 });

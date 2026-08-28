@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { UnknownFieldError, parse, toMongo } from '../src/index';
 import { FieldSpec } from '../src/types';
 
+const START = "(^|[^\\w_'])";
+const END = "([^\\w_']|$)";
+
 const ONE: FieldSpec = { searchable: ['name'] };
 const MANY: FieldSpec = {
     searchable: ['name', 'code'],
     taggable: { name: 'name', code: 'code', worked: 'hours.worked' },
 };
+
+const like = (pattern: string) => ({ $regex: pattern, $options: 'i' });
 
 describe('toMongo', () => {
     it('matches everything for an empty query', () => {
@@ -15,34 +20,31 @@ describe('toMongo', () => {
 
     it('matches a single searchable field directly', () => {
         expect(toMongo(parse('TES'), ONE)).toEqual({
-            name: { $regex: '\\bTES', $options: 'i' },
+            name: like(`${START}TES`),
         });
     });
 
     it('spreads a bare term across every searchable field', () => {
         expect(toMongo(parse('TES'), MANY)).toEqual({
-            $or: [
-                { name: { $regex: '\\bTES', $options: 'i' } },
-                { code: { $regex: '\\bTES', $options: 'i' } },
-            ],
+            $or: [{ name: like(`${START}TES`) }, { code: like(`${START}TES`) }],
         });
     });
 
     it('narrows a tagged term to one field', () => {
         expect(toMongo(parse('name:TES'), MANY)).toEqual({
-            name: { $regex: '\\bTES', $options: 'i' },
+            name: like(`${START}TES`),
         });
     });
 
     it('maps a tag to its document path', () => {
         expect(toMongo(parse('worked:40'), MANY)).toEqual({
-            'hours.worked': { $regex: '\\b40', $options: 'i' },
+            'hours.worked': like(`${START}40`),
         });
     });
 
     it('uses $nor for negation so a missing field counts as not matching', () => {
         expect(toMongo(parse('NOT name:a'), MANY)).toEqual({
-            $nor: [{ name: { $regex: '\\ba', $options: 'i' } }],
+            $nor: [{ name: like(`${START}a`) }],
         });
     });
 
@@ -51,14 +53,14 @@ describe('toMongo', () => {
         // at both ends and `b` is not.
         expect(toMongo(parse('a AND b'), ONE)).toEqual({
             $and: [
-                { name: { $regex: '\\ba\\b', $options: 'i' } },
-                { name: { $regex: '\\bb', $options: 'i' } },
+                { name: like(`${START}a${END}`) },
+                { name: like(`${START}b`) },
             ],
         });
         expect(toMongo(parse('a OR b'), ONE)).toEqual({
             $or: [
-                { name: { $regex: '\\ba\\b', $options: 'i' } },
-                { name: { $regex: '\\bb', $options: 'i' } },
+                { name: like(`${START}a${END}`) },
+                { name: like(`${START}b`) },
             ],
         });
     });
@@ -93,7 +95,7 @@ describe('toMongo', () => {
 describe('toMongo field resolution', () => {
     it('lets a tag name a searchable field even with no taggable map', () => {
         expect(toMongo(parse('name:x'), ONE)).toEqual({
-            name: { $regex: '\\bx', $options: 'i' },
+            name: like(`${START}x`),
         });
     });
 

@@ -4,6 +4,8 @@ A small search query language that compiles to a JavaScript predicate, a
 MongoDB filter, **and** a SQL clause, so every layer of an application agrees on
 what a search means.
 
+No runtime dependencies.
+
 The problem it solves: a table that pages on the server and a table that pages
 in the browser should answer a search the same way. Reimplementing the matching
 rules on each side guarantees they eventually disagree. Here every backend
@@ -15,7 +17,7 @@ npm install @fidian/simple-query
 ```
 
 ```typescript
-import { parse, toMongo, toPredicate, toSql } from '@fidian/simple-query';
+import { parse, toMongo, toPredicate, toSql, toString } from '@fidian/simple-query';
 
 const fields = { searchable: ['firstName', 'lastName', 'city'] };
 const ast = parse('TEST YORK');
@@ -29,6 +31,9 @@ collection.find(toMongo(ast, fields));
 // On a SQL server
 const { text, values } = toSql(ast, fields, { dialect: 'postgres' });
 client.query(`SELECT * FROM person WHERE ${text}`, values);
+
+// And to see how a query was understood
+toString(ast);   // '(TEST AND YORK*)'
 ```
 
 ## The language
@@ -53,8 +58,6 @@ Matching is case-insensitive throughout. `AND`, `OR` and `NOT` are recognized in
 any case. Precedence is the usual one: `NOT` binds tighter than `AND`, which
 binds tighter than `OR`.
 
-An apostrophe counts as a word character, so `don` does not match "don't".
-
 There are no comparison operators. `<` and `>` are ordinary characters, on the
 view that ranges belong in a structured filter where the field's type is known,
 not in a free-text box.
@@ -76,6 +79,17 @@ a "b"        ->  \ba\b  \bb\b       a quoted last word wildcards nothing
 
 The rule follows the query text rather than the parse tree, so in
 `(a OR b) c` it is `c` that gets the wildcard.
+
+### Word characters, and what separates them
+
+Apostrophes and underscores are word characters, so "don't" and `snake_case`
+each stay one word and `don` does not match "don't".
+
+Everything else is a separator, and a separator inside a term matches *any*
+separator. `CARBONATE-VITAMIN` finds "CARBONATE VITAMIN" and "CARBONATE/VITAMIN"
+alike, and leading or trailing punctuation falls away. Inside quotes a `*` is
+one more separator rather than a wildcard, so `"A/*h"` looks for the word A
+followed by the word h.
 
 ### Bare terms and tags
 
@@ -133,6 +147,20 @@ objects, but pass `fields` whenever the results must line up with the others.
 Returns a plain, JSON-serializable filter document — `$regex` as a string with
 `$options`, so it reads sensibly in a log.
 
+### `toString(ast): string`
+
+Renders the *standardized* form rather than the input: grouping is explicit, the
+implicit AND is spelled out, and the word that grew a trailing wildcard carries
+the `*` that says so. It is the quickest way to see how a query was understood.
+
+```typescript
+toString(parse('carbonate vitamin'));   // '(carbonate AND vitamin*)'
+toString(parse('a OR b AND c'));        // '(a OR (b AND c*))'
+toString(parse('NOT (x y)'));           // '(NOT (x AND y*))'
+```
+
+The output re-parses to the same tree, so it round-trips.
+
 ### `toSql(ast, fields, options): { text, values }`
 
 `text` is a boolean expression ready for a `WHERE` clause; `values` are its bind
@@ -156,8 +184,34 @@ schemas differ.
 | Dialect | Comparison | Placeholders |
 | --- | --- | --- |
 | `postgres` | `col ~* $1` | `$1`, `$2`, … |
+| `redshift` | `REGEXP_INSTR(col, $1, 1, 1, 0, 'i') != 0` | `$1`, `$2`, … |
 | `mysql` | `REGEXP_LIKE(col, ?, 'i')` | `?` |
 | `sqlite` | `col REGEXP ?` | `?` |
+
+Redshift is reached through the PostgreSQL driver, so the placeholders match
+even though the comparison does not.
+
+#### `matching: 'like'`
+
+For an engine with no usable regular expression operator, `matching: 'like'`
+compares with `LIKE` against a space-padded, lowercased column:
+
+```sql
+COALESCE(LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!', FALSE)
+```
+
+**This is an approximation, not a translation.** LIKE has no notion of a word,
+so a boundary becomes a literal space and `%` spans anything at all. A term
+beside punctuation can therefore differ: `T*n` matches "Thomas TEST Johnson"
+under LIKE, because `%` crosses the spaces, and does not under the regular
+expression, because `[\w_']*` cannot. Across the shared test corpus that one
+query is the only divergence, and the suite asserts the list so a new one cannot
+appear unnoticed.
+
+Case folding is explicit because the engines disagree: `LIKE` folds case in
+SQLite, does not in PostgreSQL, and asks the collation in MySQL. The escape
+character is `!` rather than `\`, which would need different spelling inside a
+MySQL string literal.
 
 **SQLite has no built-in `REGEXP`** — the operator calls a function the
 application supplies. Register the one exported here and SQLite matches exactly
@@ -173,11 +227,27 @@ db.function('regexp', sqliteRegexp);
 
 ## Notes
 
-**PostgreSQL regular expressions are POSIX, not Perl.** There `\b` means a
-*backspace character*, so a Perl-flavored pattern does not merely behave
-differently, it matches nothing. The Postgres dialect emits `\m` and `\M` — the
-real word anchors, and more precise than `\b` besides — and spells the word
-class as `[[:alnum:]_']`.
+### Word boundaries are written out, not `\b`
+
+Patterns use `(^|[^\w_'])` and `([^\w_']|$)`. One pattern then serves every
+backend, for three reasons that each rule out `\b` on their own:
+
+- `\b` is defined by the engine's own idea of a word character, which never
+  includes an apostrophe. `\bdon\b` happily matches "don't".
+- PostgreSQL and Redshift use POSIX regular expressions, where `\b` is a
+  **backspace character**. A pattern using it there does not behave
+  differently — it matches nothing.
+- `\w` is not the same set everywhere: Node and Redshift include the underscore
+  but not the apostrophe, and other environments have been observed doing the
+  reverse. Naming both explicitly makes every backend match the same characters.
+
+`\W` is avoided for the same reason — in testing it was not a reliable
+complement to `\w` in every engine, while a negated class is exact everywhere.
+`\w` is still the base rather than a spelled-out range, because character ranges
+like `[a-zA-Z0-9]` are markedly slower in a database engine and it shows on
+large tables. The groups capture rather than using `(?:`, since non-capturing
+groups are a Perl extension and Redshift only enables Perl-compatible matching
+behind a flag that costs real performance.
 
 **Every SQL comparison is wrapped in `COALESCE(..., FALSE)`.** SQL's
 three-valued logic would otherwise change what `NOT` means: a null column makes
@@ -193,7 +263,7 @@ different answers for identical input.
 wrap a whole expression and because `$nor` also treats a missing field as "does
 not match".
 
-Word boundaries are ASCII in JavaScript, MongoDB and the SQL engines here, so
+Word characters are ASCII in JavaScript, MongoDB and the SQL engines here, so
 they agree on ASCII input. Non-ASCII word characters are outside what this has
 been verified against.
 
@@ -206,13 +276,15 @@ npm run build
 ```
 
 The suite in `test/semantics.test.ts` is the important one. It runs a shared
-corpus of queries through all three backends — `toPredicate` directly, `toMongo`
-via [mingo](https://github.com/kofrasa/mingo) (an independent implementation of
-MongoDB's query language), and `toSql` against a real SQLite database — and
-fails if any of them ever disagree.
+corpus of queries through every backend — `toPredicate` directly, `toMongo` via
+[mingo](https://github.com/kofrasa/mingo) (an independent implementation of
+MongoDB's query language), and `toSql` in both matching modes against a real
+SQLite database — and fails if any of them disagree unexpectedly.
 
-PostgreSQL and MySQL output is generated from their documented syntax but is not
-executed by the test suite; only SQLite runs live.
+mingo and SQLite are development dependencies of the test suite only; the
+package itself installs nothing. PostgreSQL, Redshift and MySQL output is
+generated from their documented syntax and asserted structurally, but only
+SQLite runs live.
 
 ## License
 

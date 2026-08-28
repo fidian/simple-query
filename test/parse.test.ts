@@ -7,7 +7,8 @@ const last = (value: string): Ast => ({
     type: 'term',
     value,
     quoted: false,
-    prefix: true,
+    openStart: false,
+    openEnd: true,
 });
 
 /** An unquoted word with another word after it, so it matches a whole word. */
@@ -15,7 +16,8 @@ const word = (value: string): Ast => ({
     type: 'term',
     value,
     quoted: false,
-    prefix: false,
+    openStart: false,
+    openEnd: false,
 });
 
 /** A quoted term, which never grows a wildcard. */
@@ -23,7 +25,8 @@ const phrase = (value: string): Ast => ({
     type: 'term',
     value,
     quoted: true,
-    prefix: false,
+    openStart: false,
+    openEnd: false,
 });
 
 describe('parse', () => {
@@ -160,9 +163,19 @@ describe('parse', () => {
         });
 
         it('keeps an explicit wildcard on an earlier word', () => {
+            // The wildcard moves out of the text and into the flag, so `a*`
+            // and a final `a` produce the same node.
             expect(parse('a* b')).toEqual({
                 type: 'and',
-                left: { ...word('a*'), prefix: true },
+                left: last('a'),
+                right: last('b'),
+            });
+        });
+
+        it('moves a leading wildcard into a flag too', () => {
+            expect(parse('*a b')).toEqual({
+                type: 'and',
+                left: { ...word('a'), openStart: true },
                 right: last('b'),
             });
         });

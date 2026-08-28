@@ -1,11 +1,24 @@
 import { Ast, FieldSpec } from './types';
-import { PERL_FLAVOR, POSIX_FLAVOR, PatternFlavor, patternFor } from './pattern';
+import { LIKE_ESCAPE, likePatternFor, patternFor } from './pattern';
 import { UnknownFieldError } from './errors';
 
-export type SqlDialect = 'postgres' | 'mysql' | 'sqlite';
+export type SqlDialect = 'postgres' | 'redshift' | 'mysql' | 'sqlite';
+
+/**
+ * How a column is compared against a term.
+ *
+ * `regexp` is exact and is what the other backends do. `like` is an
+ * approximation for engines without a usable regular expression operator, and
+ * it does not agree with the others on terms next to punctuation -- see
+ * `likePatternFor`.
+ */
+export type SqlMatching = 'regexp' | 'like';
 
 export interface SqlOptions {
     dialect: SqlDialect;
+
+    /** Defaults to 'regexp'. */
+    matching?: SqlMatching;
 
     /**
      * Where numbered placeholders start. Only PostgreSQL numbers them; raise
@@ -25,10 +38,20 @@ export interface SqlResult {
 }
 
 interface DialectSpec {
-    flavor: PatternFlavor;
     quote(identifier: string): string;
     placeholder(index: number): string;
-    match(column: string, placeholder: string): string;
+    regexp(column: string, placeholder: string): string;
+    /** Wraps a column so it can be compared with LIKE. */
+    pad(column: string): string;
+}
+
+/**
+ * Case folding is explicit rather than left to the engine, because LIKE folds
+ * case in SQLite, does not in PostgreSQL, and asks the collation in MySQL.
+ * The pattern is lowercased to match.
+ */
+function likeMatch(dialect: DialectSpec, column: string, placeholder: string) {
+    return `LOWER(${dialect.pad(column)}) LIKE ${placeholder} ESCAPE '${LIKE_ESCAPE}'`;
 }
 
 function quoteWith(identifier: string, character: string): string {
@@ -37,27 +60,35 @@ function quoteWith(identifier: string, character: string): string {
 
 const DIALECTS: Record<SqlDialect, DialectSpec> = {
     postgres: {
-        // PostgreSQL regular expressions are POSIX, where \b is a backspace
-        // character rather than a word boundary.
-        flavor: POSIX_FLAVOR,
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: (index) => `$${index}`,
-        match: (column, placeholder) => `${column} ~* ${placeholder}`,
+        regexp: (column, placeholder) => `${column} ~* ${placeholder}`,
+        pad: (column) => `' ' || ${column} || ' '`,
+    },
+    redshift: {
+        // Reached through the PostgreSQL driver, so the placeholders match,
+        // but the comparison does not: REGEXP_INSTR takes the case-insensitive
+        // flag directly, which is how Redshift is usually written.
+        quote: (identifier) => quoteWith(identifier, '"'),
+        placeholder: (index) => `$${index}`,
+        regexp: (column, placeholder) =>
+            `REGEXP_INSTR(${column}, ${placeholder}, 1, 1, 0, 'i') != 0`,
+        pad: (column) => `' ' || ${column} || ' '`,
     },
     mysql: {
-        // MySQL 8 matches with ICU, which spells these like Perl does.
-        flavor: PERL_FLAVOR,
         quote: (identifier) => quoteWith(identifier, '`'),
         placeholder: () => '?',
-        match: (column, placeholder) =>
+        regexp: (column, placeholder) =>
             `REGEXP_LIKE(${column}, ${placeholder}, 'i')`,
+        // MySQL's || is a logical OR unless PIPES_AS_CONCAT is set.
+        pad: (column) => `CONCAT(' ', ${column}, ' ')`,
     },
     sqlite: {
         // SQLite has no built-in REGEXP; see sqliteRegexp below.
-        flavor: PERL_FLAVOR,
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: () => '?',
-        match: (column, placeholder) => `${column} REGEXP ${placeholder}`,
+        regexp: (column, placeholder) => `${column} REGEXP ${placeholder}`,
+        pad: (column) => `' ' || ${column} || ' '`,
     },
 };
 
@@ -112,6 +143,7 @@ function columnFor(
 class SqlBuilder {
     readonly #dialect: DialectSpec;
     readonly #fields: FieldSpec;
+    readonly #matching: SqlMatching;
     readonly #offset: number;
     readonly #table: string | undefined;
     readonly values: string[] = [];
@@ -119,6 +151,7 @@ class SqlBuilder {
     constructor(fields: FieldSpec, options: SqlOptions) {
         this.#dialect = DIALECTS[options.dialect];
         this.#fields = fields;
+        this.#matching = options.matching ?? 'regexp';
         this.#offset = options.parameterOffset ?? 1;
         this.#table = options.table;
 
@@ -130,7 +163,10 @@ class SqlBuilder {
     build(node: Ast, scope: string | null): string {
         switch (node.type) {
             case 'term': {
-                const pattern = patternFor(node, this.#dialect.flavor);
+                const pattern =
+                    this.#matching === 'like'
+                        ? likePatternFor(node)
+                        : patternFor(node);
 
                 if (scope !== null) {
                     return this.#match(scope, pattern);
@@ -184,7 +220,12 @@ class SqlBuilder {
 
         this.values.push(pattern);
 
-        return `COALESCE(${this.#dialect.match(column, placeholder)}, FALSE)`;
+        const comparison =
+            this.#matching === 'like'
+                ? likeMatch(this.#dialect, column, placeholder)
+                : this.#dialect.regexp(column, placeholder);
+
+        return `COALESCE(${comparison}, FALSE)`;
     }
 }
 

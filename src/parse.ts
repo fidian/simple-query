@@ -148,16 +148,32 @@ class Parser {
         }
 
         if (token.kind === 'term') {
-            return {
-                type: 'term',
-                value: token.value,
-                quoted: token.quoted,
-                // Only the word the user is still typing grows a wildcard.
-                prefix:
-                    !token.quoted &&
-                    (token.value.endsWith('*') ||
-                        token.position === this.#lastBareTerm),
-            };
+            if (token.quoted) {
+                return {
+                    type: 'term',
+                    value: token.value,
+                    quoted: true,
+                    openStart: false,
+                    openEnd: false,
+                };
+            }
+
+            let value = token.value;
+            let openStart = false;
+            // Only the word the user is still typing grows a wildcard.
+            let openEnd = token.position === this.#lastBareTerm;
+
+            if (value.startsWith('*')) {
+                value = value.slice(1);
+                openStart = true;
+            }
+
+            if (value.endsWith('*')) {
+                value = value.slice(0, -1);
+                openEnd = true;
+            }
+
+            return { type: 'term', value, quoted: false, openStart, openEnd };
         }
 
         if (token.kind === 'open') {

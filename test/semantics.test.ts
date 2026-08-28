@@ -276,6 +276,18 @@ function viaSqlite(query: string): number[] {
     return rows.map((row) => row.id);
 }
 
+function viaSqliteLike(query: string): number[] {
+    const { text, values } = toSql(parse(query), SQL_FIELDS, {
+        dialect: 'sqlite',
+        matching: 'like',
+    });
+    const rows = database
+        .prepare(`SELECT id FROM person WHERE ${text} ORDER BY id`)
+        .all(...values) as { id: number }[];
+
+    return rows.map((row) => row.id);
+}
+
 describe('shared semantics', () => {
     for (const testCase of CASES) {
         it(`${JSON.stringify(testCase.query)} — ${testCase.why}`, () => {
@@ -284,6 +296,29 @@ describe('shared semantics', () => {
             expect(viaSqlite(testCase.query)).toEqual(testCase.expected);
         });
     }
+
+    /**
+     * LIKE cannot express a word boundary, so the LIKE form is an
+     * approximation rather than a translation. Its divergences are listed
+     * here explicitly: a query missing from this map has to agree with the
+     * regular expression form exactly, so a *new* divergence fails the suite.
+     */
+    const LIKE_DIVERGES = new Map<string, number[]>([
+        // `%` spans anything at all, where `[\w_']*` cannot cross a space.
+        // So T*n also reaches the n of "Thomas TEST Johnson".
+        ['T*n', [1, 5]],
+    ]);
+
+    describe('the LIKE form', () => {
+        for (const testCase of CASES) {
+            const expected =
+                LIKE_DIVERGES.get(testCase.query) ?? testCase.expected;
+
+            it(`${JSON.stringify(testCase.query)}`, () => {
+                expect(viaSqliteLike(testCase.query)).toEqual(expected);
+            });
+        }
+    });
 
     it('never lets the backends disagree', () => {
         for (const testCase of CASES) {

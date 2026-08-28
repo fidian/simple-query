@@ -1,20 +1,29 @@
 /**
  * A single search word.
  *
- * `prefix` is what decides whether this matches a word prefix or a whole word,
- * and it is positional: only the last unquoted word in a query gets the
- * implicit trailing wildcard, because that is the word the user is still
- * typing. `FIRST TES` therefore means the whole word FIRST followed by
- * anything starting with TES.
+ * `openEnd` decides whether this matches a word prefix or a whole word, and it
+ * is positional: only the last unquoted word in a query gets the implicit
+ * trailing wildcard, because that is the word the user is still typing.
+ * `FIRST TES` therefore means the whole word FIRST followed by anything
+ * starting with TES.
  *
- * An explicit trailing `*` sets it anywhere in the query; quoting always
- * clears it.
+ * An explicit trailing `*` sets it anywhere in the query; quoting clears both
+ * flags, since a `*` inside quotes is just another non-word character.
  */
 export interface TermNode {
     type: 'term';
+    /**
+     * The word text alone. Wildcards at either end are stripped into the flags
+     * below, so the `*` lives in exactly one place and a rendered tree parses
+     * back to the same tree. An interior `*` stays here, where it is a word
+     * fragment separator rather than an edge.
+     */
     value: string;
     quoted: boolean;
-    prefix: boolean;
+    /** A leading `*`: the match need not start at a word boundary. */
+    openStart: boolean;
+    /** A trailing `*`, explicit or implied by position. A prefix match. */
+    openEnd: boolean;
 }
 
 /**

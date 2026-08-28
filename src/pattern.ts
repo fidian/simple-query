@@ -5,75 +5,79 @@ import { TermNode } from './types';
  * predicate, the MongoDB filter and the SQL clause cannot drift apart. A test
  * can verify they agree, but only sharing the pattern makes agreement
  * structural.
+ */
+
+/**
+ * What counts as a word character, spelled out rather than left to `\w`.
  *
- * An apostrophe counts as a word character so "don't" stays a single word and
- * a search for `don` does not match it.
+ * `\w` is not the same set everywhere. Node and Redshift include the
+ * underscore but not the apostrophe; other environments have been observed
+ * doing the reverse. Naming both explicitly means every engine matches the
+ * same characters no matter which way its `\w` leans, which is the whole point
+ * of this package.
+ *
+ * `\w` is still used as the base rather than a spelled-out range: character
+ * ranges like `[a-zA-Z0-9]` are markedly slower than `\w` in a database
+ * engine, and the difference shows up on large tables.
  */
-const WORD_CHARACTER = /[\w']/;
+const WORD = "\\w_'";
+
+/** One word character. Understood by JavaScript, PCRE, ICU and POSIX alike. */
+const WORD_CLASS = `[${WORD}]`;
 
 /**
- * Characters with meaning in a regular expression. `*` is included: the
- * unquoted path splits on it before escaping, so the only `*` that ever
- * reaches here is a literal one inside quotes.
+ * One character that is not a word character.
+ *
+ * Deliberately a negated class rather than `\W`: in testing, `\W` was not a
+ * reliable complement to `\w` in every database engine, and the negated class
+ * is exact everywhere.
  */
+const NON_WORD = `[^${WORD}]`;
+
+/**
+ * Word boundaries, written out rather than as `\b`. Two reasons, either of
+ * which alone would be enough:
+ *
+ * - `\b` is defined by the engine's own idea of a word character, which never
+ *   includes an apostrophe, so `\bdon\b` happily matches "don't".
+ * - PostgreSQL and Redshift use POSIX regular expressions, where `\b` is a
+ *   **backspace character**. A pattern using it there does not merely behave
+ *   differently, it matches nothing.
+ *
+ * The groups capture rather than using `(?:`. Nothing reads the captures; it
+ * is for reach. Non-capturing groups are a Perl extension, and Redshift only
+ * enables Perl-compatible matching behind a flag that costs real performance,
+ * so the plain form is the one that works everywhere.
+ */
+const WORD_START = `(^|${NON_WORD})`;
+const WORD_END = `(${NON_WORD}|$)`;
+
+/** Runs of non-word characters, which separate the words inside a term. */
+const SEPARATOR = /[^\w_']+/;
+
+/** Characters with meaning in a regular expression. */
 const NEEDS_ESCAPE = /[.*+?^${}()|[\]\\/-]/g;
-
-/**
- * Regular expression syntax differs between engines in exactly the places this
- * package relies on, so the flavor is explicit rather than assumed.
- */
-export interface PatternFlavor {
-    /** Asserts the start of a word. */
-    wordStart: string;
-    /** Asserts the end of a word. */
-    wordEnd: string;
-    /** A bracket expression matching one word character. */
-    wordClass: string;
-}
-
-/**
- * JavaScript, PCRE and ICU all spell these the same way, which covers the
- * predicate, MongoDB, MySQL and a SQLite REGEXP implemented in JavaScript.
- */
-export const PERL_FLAVOR: PatternFlavor = {
-    wordStart: '\\b',
-    wordEnd: '\\b',
-    wordClass: "[\\w']",
-};
-
-/**
- * PostgreSQL's advanced regular expressions are POSIX, not Perl. `\b` there
- * means a **backspace character**, so using it as a word boundary silently
- * matches nothing. `\m` and `\M` are the real word anchors, and they are more
- * precise than `\b` besides: one asserts the start of a word, the other the
- * end.
- */
-export const POSIX_FLAVOR: PatternFlavor = {
-    wordStart: '\\m',
-    wordEnd: '\\M',
-    wordClass: "[[:alnum:]_']",
-};
 
 function escape(text: string): string {
     return text.replace(NEEDS_ESCAPE, '\\$&');
 }
 
-function isWordCharacter(character: string | undefined): boolean {
-    return character !== undefined && WORD_CHARACTER.test(character);
-}
-
 /**
- * A word anchor only works next to a word character. Anchoring `@foo` with a
- * leading boundary would mean "a word character must precede the @", which
- * never matches at the start of a string, so the anchor is dropped in that
- * case.
+ * Turn one stretch of a term into pattern source.
+ *
+ * Non-word characters inside a term are separators, not literals, so
+ * `CARBONATE-VITAMIN` finds "CARBONATE VITAMIN" and "CARBONATE/VITAMIN"
+ * equally. Apostrophes and underscores are word characters, so "don't" and
+ * `snake_case` each stay a single word.
+ *
+ * Returns an empty string when the stretch holds no word characters at all.
  */
-function anchorBefore(text: string, flavor: PatternFlavor): string {
-    return isWordCharacter(text[0]) ? flavor.wordStart : '';
-}
-
-function anchorAfter(text: string, flavor: PatternFlavor): string {
-    return isWordCharacter(text[text.length - 1]) ? flavor.wordEnd : '';
+function words(text: string): string {
+    return text
+        .split(SEPARATOR)
+        .filter((word) => word !== '')
+        .map((word) => escape(word))
+        .join(`${NON_WORD}+`);
 }
 
 /**
@@ -83,53 +87,37 @@ function anchorAfter(text: string, flavor: PatternFlavor): string {
  * `TES` matches TEST. Earlier words do not, because the user finished typing
  * them: in `FIRST TES`, FIRST is a whole word and TES is a prefix.
  *
- *     TES        ->  \bTES          last word, so a prefix; matches TEST
- *     FIRST TES  ->  \bFIRST\b and \bTES
- *     TES*       ->  \bTES          explicit, so a prefix anywhere
- *     *EST       ->  EST            leading wildcard drops the opening anchor
- *     T*T        ->  \bT[\w']*T     an interior wildcard spans word characters
- *     "TES"      ->  \bTES\b        quoting always means the whole word
+ *     TES        ->  (^|[^\w_'])TES
+ *     FIRST TES  ->  (^|[^\w_'])FIRST([^\w_']|$)   and the above
+ *     TES*       ->  (^|[^\w_'])TES      explicit, so a prefix anywhere
+ *     *EST       ->  EST                 leading wildcard drops the anchor
+ *     T*T        ->  (^|[^\w_'])T[\w_']*T
+ *     "TES"      ->  (^|[^\w_'])TES([^\w_']|$)     quoting means whole word
  *
- * A `*` inside a quoted term is a literal asterisk.
+ * A quoted term takes no wildcards: inside quotes a `*` is one more non-word
+ * character, so `"A/*h"` looks for the word A followed by the word h.
  */
-export function patternFor(
-    term: TermNode,
-    flavor: PatternFlavor = PERL_FLAVOR,
-): string {
+export function patternFor(term: TermNode): string {
     if (term.quoted) {
-        const text = term.value;
+        const body = words(term.value);
 
-        return `${anchorBefore(text, flavor)}${escape(text)}${anchorAfter(text, flavor)}`;
+        return body === '' ? '' : `${WORD_START}${body}${WORD_END}`;
     }
 
-    let text = term.value;
-    let openStart = false;
+    const body = term.value
+        .split('*')
+        .map((fragment) => words(fragment))
+        .filter((fragment) => fragment !== '')
+        .join(`${WORD_CLASS}*`);
 
-    if (text.startsWith('*')) {
-        text = text.slice(1);
-        openStart = true;
-    }
-
-    let openEnd = term.prefix;
-
-    if (text.endsWith('*')) {
-        text = text.slice(0, -1);
-        // An explicit wildcard means a prefix wherever it appears, so the
-        // written form and the positional flag cannot contradict each other.
-        openEnd = true;
-    }
-
-    if (text === '') {
-        // `*` alone, or an empty term. Matches anything.
+    if (body === '') {
+        // `*` alone, or a term with no word characters in it. Matches
+        // anything, so it drops out of an AND without further ceremony.
         return '';
     }
 
-    const start = openStart ? '' : anchorBefore(text, flavor);
-    const end = openEnd ? '' : anchorAfter(text, flavor);
-    const body = text
-        .split('*')
-        .map((fragment) => escape(fragment))
-        .join(`${flavor.wordClass}*`);
+    const start = term.openStart ? '' : WORD_START;
+    const end = term.openEnd ? '' : WORD_END;
 
     return `${start}${body}${end}`;
 }
@@ -142,5 +130,69 @@ export function patternFor(
  * different answers for identical input.
  */
 export function regexFor(term: TermNode): RegExp {
-    return new RegExp(patternFor(term, PERL_FLAVOR), 'i');
+    return new RegExp(patternFor(term), 'i');
+}
+
+/**
+ * The character that escapes a LIKE metacharacter. Backslash would be the
+ * obvious pick, but it is itself an escape inside a MySQL string literal, so
+ * `ESCAPE '\\'` and `ESCAPE '\'` would be needed in different dialects. `!` needs
+ * no such care and reads the same everywhere.
+ */
+export const LIKE_ESCAPE = '!';
+
+function escapeLike(text: string): string {
+    return text.replace(/[!%_]/g, `${LIKE_ESCAPE}$&`);
+}
+
+function likeWords(text: string): string {
+    return text
+        .split(SEPARATOR)
+        .filter((word) => word !== '')
+        .map((word) => escapeLike(word))
+        .join(' ');
+}
+
+/**
+ * Build a LIKE pattern for one term, against a column that has been padded
+ * with a space at each end.
+ *
+ *     TES        ->  '% TES%'
+ *     FIRST TES  ->  '% FIRST %'   and the above
+ *     *EST       ->  '%EST%'
+ *     T*T        ->  '% T%T%'
+ *     "TES"      ->  '% TES %'
+ *
+ * **This is an approximation of the regular expression form, not a
+ * translation of it.** LIKE has no notion of a word, so a boundary here is a
+ * literal space, and `%` spans anything at all rather than word characters.
+ * A term next to punctuation therefore behaves differently: `T*n` matches
+ * "Thomas TEST Johnson" under LIKE, because `%` crosses the spaces, and does
+ * not under the regular expression, because `[\w_']*` cannot.
+ *
+ * Lowercased, because the engines disagree on whether LIKE folds case:
+ * PostgreSQL says no, SQLite says yes for ASCII, MySQL asks the collation. The
+ * generated SQL lowercases the column to match.
+ */
+export function likePatternFor(term: TermNode): string {
+    if (term.quoted) {
+        const body = likeWords(term.value);
+
+        return (body === '' ? '%' : `% ${body} %`).toLowerCase();
+    }
+
+    const body = term.value
+        .split('*')
+        .map((fragment) => likeWords(fragment))
+        .filter((fragment) => fragment !== '')
+        .join('%');
+
+    if (body === '') {
+        return '%';
+    }
+
+    const start = term.openStart ? '%' : '% ';
+    const end = term.openEnd ? '%' : ' %';
+
+    return `${start}${body}${end}`.toLowerCase();
 }

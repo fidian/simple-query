@@ -1,14 +1,14 @@
 export { parse } from './parse';
 export { toMongo } from './to-mongo';
 export { sqliteRegexp, toSql } from './to-sql';
+export { toString } from './to-string';
 export { toPredicate } from './to-predicate';
-export { PERL_FLAVOR, POSIX_FLAVOR, patternFor, regexFor } from './pattern';
+export { LIKE_ESCAPE, likePatternFor, patternFor, regexFor } from './pattern';
 export { ParseError, UnknownFieldError } from './errors';
 export { tokenize } from './tokenize';
 export type { Token } from './tokenize';
-export type { PatternFlavor } from './pattern';
 export type { PredicateOptions } from './to-predicate';
-export type { SqlDialect, SqlOptions, SqlResult } from './to-sql';
+export type { SqlDialect, SqlMatching, SqlOptions, SqlResult } from './to-sql';
 export type {
     AndNode,
     Ast,
