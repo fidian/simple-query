@@ -330,3 +330,66 @@ describe('shared semantics', () => {
         }
     });
 });
+
+describe('characters outside ASCII are word characters', () => {
+    const names = [
+        'caf',
+        'un café noir',
+        'CAFÉ',
+        'cafe\u0301',
+        'naïve',
+        'na ve',
+        '日本 旅行',
+        '日本語',
+        'Москва',
+        'party 😀 time',
+        '“hello” world',
+        'red—blue',
+        'red\u00a0blue',
+        '東京！大阪',
+        "don't",
+        'don’t',
+    ];
+    const fields: FieldSpec = { searchable: ['name'] };
+    const cases: { query: string; expected: string[] }[] = [
+        { query: '"caf"', expected: ['caf'] },
+        { query: 'café', expected: ['un café noir', 'CAFÉ'] },
+        // The same letter written as two characters is not the same text.
+        { query: 'cafe\u0301', expected: ['cafe\u0301'] },
+        { query: 'naïve', expected: ['naïve'] },
+        { query: '日本', expected: ['日本 旅行', '日本語'] },
+        { query: '"日本"', expected: ['日本 旅行'] },
+        { query: '*本', expected: ['日本 旅行', '日本語'] },
+        { query: 'москва', expected: ['Москва'] },
+        { query: '😀', expected: ['party 😀 time'] },
+        // Punctuation outside ASCII is glued to the word beside it.
+        { query: 'hello', expected: [] },
+        { query: '“hello”', expected: ['“hello” world'] },
+        { query: 'blue', expected: [] },
+        { query: '大阪', expected: [] },
+        { query: "don't", expected: ["don't"] },
+        { query: 'don’t', expected: ['don’t'] },
+    ];
+
+    for (const { query, expected } of cases) {
+        it(JSON.stringify(query), () => {
+            const ast = parse(query);
+            const predicate = toPredicate<{ name: string }>(ast, { fields });
+            const mongo = new Query(toMongo(ast, fields));
+            const { text, values } = toSql(ast, fields, { dialect: 'sqlite' });
+            const sqlite = database.prepare(
+                `SELECT ${text} AS found FROM (SELECT ? AS name)`,
+            );
+
+            expect(names.filter((name) => predicate({ name }))).toEqual(
+                expected,
+            );
+            expect(names.filter((name) => mongo.test({ name }))).toEqual(
+                expected,
+            );
+            expect(
+                names.filter((name) => sqlite.get(...values, name)?.found),
+            ).toEqual(expected);
+        });
+    }
+});

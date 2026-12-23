@@ -8,31 +8,25 @@ import { TermNode } from './types.js';
  */
 
 /**
- * What counts as a word character, spelled out rather than left to `\w`.
+ * What separates words: every ASCII character other than letters, digits, the
+ * underscore and the apostrophe. Anything outside ASCII is a word character.
  *
- * `\w` is not the same set everywhere. Node and Redshift include the
- * underscore but not the apostrophe; other environments have been observed
- * doing the reverse. Naming both explicitly means every engine matches the
- * same characters no matter which way its `\w` leans, which is the whole point
- * of this package.
+ * The separators are listed, rather than the word characters, because engines
+ * disagree about both `\w` and `\W`. PostgreSQL and MySQL count accented
+ * letters as `\w`; JavaScript and MongoDB do not. A list of ASCII
+ * characters means the same thing everywhere, and it can be sent to a database
+ * that does not store Unicode.
  *
- * `\w` is still used as the base rather than a spelled-out range: character
- * ranges like `[a-zA-Z0-9]` are markedly slower than `\w` in a database
- * engine, and the difference shows up on large tables.
+ * The first character is a literal U+0001, because PostgreSQL does not accept
+ * U+0000 and engines spell the escapes differently.
  */
-const WORD = "\\w_'";
+const SEPARATORS = '\x01-&(-/:-@\\[-^`{-\x7f';
 
 /** One word character. Understood by JavaScript, PCRE, ICU and POSIX alike. */
-const WORD_CLASS = `[${WORD}]`;
+const WORD_CLASS = `[^${SEPARATORS}]`;
 
-/**
- * One character that is not a word character.
- *
- * Deliberately a negated class rather than `\W`: in testing, `\W` was not a
- * reliable complement to `\w` in every database engine, and the negated class
- * is exact everywhere.
- */
-const NON_WORD = `[^${WORD}]`;
+/** One character that is not a word character. */
+const NON_WORD = `[${SEPARATORS}]`;
 
 /**
  * Word boundaries, written out rather than as `\b`. Two reasons, either of
@@ -52,8 +46,12 @@ const NON_WORD = `[^${WORD}]`;
 const WORD_START = `(^|${NON_WORD})`;
 const WORD_END = `(${NON_WORD}|$)`;
 
-/** Runs of non-word characters, which separate the words inside a term. */
-const SEPARATOR = /[^\w_']+/;
+/**
+ * Runs of non-word characters, which separate the words inside a term. U+0000
+ * is added so that it never reaches a database: PostgreSQL and MongoDB reject
+ * a pattern that contains it.
+ */
+const SEPARATOR = new RegExp(`[\\0${SEPARATORS}]+`);
 
 /** Characters with meaning in a regular expression. */
 const NEEDS_ESCAPE = /[.*+?^${}()|[\]\\/-]/g;
@@ -86,6 +84,8 @@ function words(text: string): string {
  * The last unquoted word in a query carries an implicit trailing wildcard, so
  * `TES` matches TEST. Earlier words do not, because the user finished typing
  * them: in `FIRST TES`, FIRST is a whole word and TES is a prefix.
+ *
+ * Below, `[^\w_']` stands for the separators and `[\w_']` for the rest.
  *
  *     TES        ->  (^|[^\w_'])TES
  *     FIRST TES  ->  (^|[^\w_'])FIRST([^\w_']|$)   and the above

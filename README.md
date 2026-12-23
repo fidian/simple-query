@@ -83,7 +83,13 @@ The rule follows the query text rather than the parse tree, so in
 ### Word characters, and what separates them
 
 Apostrophes and underscores are word characters, so "don't" and `snake_case`
-each stay one word and `don` does not match "don't".
+each stay one word and `"don"` does not match "don't".
+
+Every character outside ASCII is a word character too, so `café`, `日本` and
+`😀` search for exactly that. This includes punctuation: “ ”, —, a non-breaking
+space and `、` stay attached to the word beside them, so `hello` does not find
+“hello” in curly quotes. An accent stored as a separate character does not match
+the single accented letter; normalize both sides first when that matters.
 
 Everything else is a separator, and a separator inside a term matches *any*
 separator. `CARBONATE-VITAMIN` finds "CARBONATE VITAMIN" and "CARBONATE/VITAMIN"
@@ -237,25 +243,22 @@ db.function('regexp', sqliteRegexp);
 
 ### Word boundaries are written out, not `\b`
 
-Patterns use `(^|[^\w_'])` and `([^\w_']|$)`. One pattern then serves every
-backend, for three reasons that each rule out `\b` on their own:
+Patterns list the ASCII characters that separate words, as in `(^|[ -&(-/…])`,
+and treat every other character as part of a word. One pattern then serves every
+backend, for three reasons that each rule out `\b` on its own:
 
 - `\b` is defined by the engine's own idea of a word character, which never
   includes an apostrophe. `\bdon\b` happily matches "don't".
 - PostgreSQL and Redshift use POSIX regular expressions, where `\b` is a
   **backspace character**. A pattern using it there does not behave
   differently — it matches nothing.
-- `\w` is not the same set everywhere: Node and Redshift include the underscore
-  but not the apostrophe, and other environments have been observed doing the
-  reverse. Naming both explicitly makes every backend match the same characters.
+- `\w` is not the same set everywhere: PostgreSQL and MySQL include accented
+  letters, JavaScript and MongoDB do not, and `\W` varies the same way.
 
-`\W` is avoided for the same reason — in testing it was not a reliable
-complement to `\w` in every engine, while a negated class is exact everywhere.
-`\w` is still the base rather than a spelled-out range, because character ranges
-like `[a-zA-Z0-9]` are markedly slower in a database engine and it shows on
-large tables. The groups capture rather than using `(?:`, since non-capturing
-groups are a Perl extension and Redshift only enables Perl-compatible matching
-behind a flag that costs real performance.
+The list is ASCII so that a database that does not store Unicode accepts it. The
+groups capture rather than using `(?:`, since non-capturing groups are a Perl
+extension and Redshift only enables Perl-compatible matching behind a flag that
+costs real performance.
 
 **Every SQL comparison is wrapped in `COALESCE(..., FALSE)`.** SQL's
 three-valued logic would otherwise change what `NOT` means: a null column makes
@@ -271,10 +274,10 @@ different answers for identical input.
 wrap a whole expression and because `$nor` also treats a missing field as "does
 not match".
 
-Word characters are ASCII in JavaScript, MongoDB and the SQL engines here, so
-they agree on ASCII input. Non-ASCII word characters are outside what this has
-been verified against. They act as separators, so `café` searches for `caf`, and
-a term with no ASCII letters or digits, such as `日本`, matches any text.
+Case folding outside ASCII is up to the engine. SQLite's `LOWER` only folds
+ASCII, so with `matching: 'like'` it does not match `CAFÉ` or `Москва` in any
+case. A PostgreSQL database with the `C` locale finds `café` but not `CAFÉ` when
+searching for `café`. MySQL's default collation ignores accents under `LIKE`.
 
 A term with several interior wildcards, such as `a*b*c`, uses a lookahead and a
 backreference in JavaScript, MongoDB and SQLite, so that a hostile query cannot

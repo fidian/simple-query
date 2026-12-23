@@ -4,10 +4,11 @@ import { likePatternFor, patternFor, regexFor } from '../src/pattern';
 import { TermNode } from '../src/types';
 
 /** Spelled out once so the expectations below stay readable. */
-const START = "(^|[^\\w_'])";
-const END = "([^\\w_']|$)";
-const GAP = "[^\\w_']+";
-const ANY = "[\\w_']*";
+const SEP = '\x01-&(-/:-@\\[-^`{-\x7f';
+const START = `(^|[${SEP}])`;
+const END = `([${SEP}]|$)`;
+const GAP = `[${SEP}]+`;
+const ANY = `[^${SEP}]*`;
 
 function term(
     value: string,
@@ -84,6 +85,26 @@ describe('patternFor', () => {
             expect(regexFor(word('don')).test("don't")).toBe(false);
             expect(regexFor(word('snake')).test('snake_case')).toBe(false);
         });
+    });
+
+    it('sends only ASCII for an ASCII term', () => {
+        // Otherwise a LATIN1 PostgreSQL database rejects every query.
+        expect(patternFor(last('T*T'))).toMatch(/^[\x01-\x7f]+$/);
+    });
+
+    it('never sends U+0000, which PostgreSQL and MongoDB reject', () => {
+        expect(patternFor(word('a\0b'))).toBe(`${START}a${GAP}b${END}`);
+    });
+
+    it('sorts every ASCII character as \\w plus the apostrophe did', () => {
+        for (let code = 1; code < 128; code += 1) {
+            const character = String.fromCharCode(code);
+
+            expect(
+                regexFor(quoted('a')).test(`a${character}`),
+                `character ${code}`,
+            ).toBe(/[^\w']/.test(character));
+        }
     });
 
     describe('non-word characters separate words', () => {
