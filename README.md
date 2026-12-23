@@ -122,6 +122,11 @@ as "match everything", so a blank search box needs no special handling.
 
 Throws `ParseError` with a `position` pointing into the original string.
 
+Queries that nest more than 500 levels are rejected the same way. Every group,
+tag, `NOT` and joined word counts as a level, so this also limits a query to
+about 500 words. Limit the length of untrusted queries further if that is still
+more work than you want to give your database.
+
 ### `toPredicate(ast, options?): (row) => boolean`
 
 ```typescript
@@ -136,7 +141,10 @@ toPredicate(ast, {
 ```
 
 A bare term only looks at **string** values, which is what `normalize` is for.
-A tagged term coerces numbers, booleans and dates on its own.
+A tagged term coerces numbers, booleans and dates on its own. MongoDB does not:
+its `$regex` only matches strings, so `worked:40` finds the number 40 here and
+not there. MongoDB also looks inside arrays of strings, which the predicate does
+not. Store such fields as strings when the two must agree.
 
 Omitting `fields` puts the predicate in an ad-hoc mode: a bare term scans every
 top-level string value and any tag is allowed. Convenient for matching loose
@@ -170,7 +178,7 @@ ever select among the fields you declared.
 
 ```typescript
 toSql(ast, fields, {
-    dialect: 'postgres',   // 'postgres' | 'mysql' | 'sqlite'
+    dialect: 'postgres',   // 'postgres' | 'redshift' | 'mysql' | 'sqlite'
     table: 'person',       // optional, qualifies unqualified columns
     parameterOffset: 1,    // where $1, $2, ... start
 });
@@ -265,7 +273,13 @@ not match".
 
 Word characters are ASCII in JavaScript, MongoDB and the SQL engines here, so
 they agree on ASCII input. Non-ASCII word characters are outside what this has
-been verified against.
+been verified against. They act as separators, so `café` searches for `caf`, and
+a term with no ASCII letters or digits, such as `日本`, matches any text.
+
+A term with several interior wildcards, such as `a*b*c`, uses a lookahead and a
+backreference in JavaScript, MongoDB and SQLite, so that a hostile query cannot
+make the engine backtrack for minutes. `backtrackingPatternFor` builds that form
+and `patternFor` builds the plain one the other SQL engines get.
 
 ## Development
 
@@ -273,6 +287,7 @@ been verified against.
 npm install
 npm test
 npm run build
+npm run test:package   # install the packed package and use it
 ```
 
 The suite in `test/semantics.test.ts` is the important one. It runs a shared

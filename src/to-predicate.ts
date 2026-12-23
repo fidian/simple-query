@@ -1,6 +1,6 @@
-import { Ast, FieldSpec } from './types';
-import { regexFor } from './pattern';
-import { UnknownFieldError } from './errors';
+import { Ast, FieldSpec } from './types.js';
+import { regexFor } from './pattern.js';
+import { resolveField } from './fields.js';
 
 export interface PredicateOptions<T> {
     /**
@@ -28,33 +28,6 @@ export interface PredicateOptions<T> {
 }
 
 type Matcher = (record: Record<string, unknown>) => boolean;
-
-function knownFields(fields: FieldSpec): string[] {
-    return [
-        ...new Set([
-            ...fields.searchable,
-            ...Object.keys(fields.taggable ?? {}),
-        ]),
-    ];
-}
-
-function resolveField(field: string, fields: FieldSpec | undefined): string {
-    if (!fields) {
-        return field;
-    }
-
-    const mapped = fields.taggable?.[field];
-
-    if (mapped !== undefined) {
-        return mapped;
-    }
-
-    if (fields.searchable.includes(field)) {
-        return field;
-    }
-
-    throw new UnknownFieldError(field, knownFields(fields));
-}
 
 /**
  * Walks a dotted path the way MongoDB does, so `hours.worked` means the same
@@ -98,7 +71,8 @@ function asText(value: unknown): string | null {
     }
 
     if (value instanceof Date) {
-        return value.toISOString();
+        // toISOString throws for an invalid date.
+        return Number.isNaN(value.getTime()) ? null : value.toISOString();
     }
 
     return null;
@@ -149,7 +123,7 @@ function compile(
         case 'scope':
             return compile(
                 node.operand,
-                resolveField(node.field, fields),
+                fields ? resolveField(node.field, fields) : node.field,
                 fields,
             );
 

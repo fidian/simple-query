@@ -1,6 +1,6 @@
-import { Ast, FieldSpec, MongoFilter } from './types';
-import { patternFor } from './pattern';
-import { UnknownFieldError } from './errors';
+import { AndNode, Ast, FieldSpec, MongoFilter, OrNode } from './types.js';
+import { backtrackingPatternFor } from './pattern.js';
+import { resolveField } from './fields.js';
 
 /**
  * Matches no document, using the _id index to do it. Returned when a bare term
@@ -8,29 +8,6 @@ import { UnknownFieldError } from './errors';
  * legitimate configuration rather than an error.
  */
 const MATCHES_NOTHING: MongoFilter = { _id: { $in: [] } };
-
-function knownFields(fields: FieldSpec): string[] {
-    return [
-        ...new Set([
-            ...fields.searchable,
-            ...Object.keys(fields.taggable ?? {}),
-        ]),
-    ];
-}
-
-function resolveField(field: string, fields: FieldSpec): string {
-    const mapped = fields.taggable?.[field];
-
-    if (mapped !== undefined) {
-        return mapped;
-    }
-
-    if (fields.searchable.includes(field)) {
-        return field;
-    }
-
-    throw new UnknownFieldError(field, knownFields(fields));
-}
 
 /**
  * `$regex` as a string with separate `$options` rather than a BSON regular
@@ -40,6 +17,25 @@ function match(path: string, pattern: string): MongoFilter {
     return { [path]: { $regex: pattern, $options: 'i' } };
 }
 
+/**
+ * The operands of `a AND b AND c` as one list. MongoDB rejects filters nested
+ * more than 100 deep, which a pasted paragraph would reach with one level per
+ * word.
+ */
+function chain(node: AndNode | OrNode): Ast[] {
+    const operands: Ast[] = [];
+    let current: Ast = node;
+
+    while (current.type === node.type) {
+        operands.unshift((current as AndNode | OrNode).right);
+        current = (current as AndNode | OrNode).left;
+    }
+
+    operands.unshift(current);
+
+    return operands;
+}
+
 function compile(
     node: Ast,
     scope: string | null,
@@ -47,7 +43,7 @@ function compile(
 ): MongoFilter {
     switch (node.type) {
         case 'term': {
-            const pattern = patternFor(node);
+            const pattern = backtrackingPatternFor(node);
 
             if (scope !== null) {
                 return match(scope, pattern);
@@ -82,19 +78,11 @@ function compile(
             return { $nor: [compile(node.operand, scope, fields)] };
 
         case 'and':
-            return {
-                $and: [
-                    compile(node.left, scope, fields),
-                    compile(node.right, scope, fields),
-                ],
-            };
-
         case 'or':
             return {
-                $or: [
-                    compile(node.left, scope, fields),
-                    compile(node.right, scope, fields),
-                ],
+                [`$${node.type}`]: chain(node).map((operand) =>
+                    compile(operand, scope, fields),
+                ),
             };
     }
 }

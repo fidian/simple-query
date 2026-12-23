@@ -1,6 +1,11 @@
-import { Ast, FieldSpec } from './types';
-import { LIKE_ESCAPE, likePatternFor, patternFor } from './pattern';
-import { UnknownFieldError } from './errors';
+import { Ast, FieldSpec, TermNode } from './types.js';
+import {
+    backtrackingPatternFor,
+    LIKE_ESCAPE,
+    likePatternFor,
+    patternFor,
+} from './pattern.js';
+import { resolveField } from './fields.js';
 
 export type SqlDialect = 'postgres' | 'redshift' | 'mysql' | 'sqlite';
 
@@ -33,7 +38,7 @@ export interface SqlOptions {
 export interface SqlResult {
     /** A boolean expression, ready to drop into a WHERE clause. */
     text: string;
-    /** Bind values, in order. Always the regular expression sources. */
+    /** Bind values, in order. Always the patterns to match. */
     values: string[];
 }
 
@@ -41,6 +46,8 @@ interface DialectSpec {
     quote(identifier: string): string;
     placeholder(index: number): string;
     regexp(column: string, placeholder: string): string;
+    /** Builds the regular expression in the form this engine runs best. */
+    pattern(term: TermNode): string;
     /** Wraps a column so it can be compared with LIKE. */
     pad(column: string): string;
 }
@@ -63,6 +70,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: (index) => `$${index}`,
         regexp: (column, placeholder) => `${column} ~* ${placeholder}`,
+        pattern: patternFor,
         pad: (column) => `' ' || ${column} || ' '`,
     },
     redshift: {
@@ -73,6 +81,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         placeholder: (index) => `$${index}`,
         regexp: (column, placeholder) =>
             `REGEXP_INSTR(${column}, ${placeholder}, 1, 1, 0, 'i') != 0`,
+        pattern: patternFor,
         pad: (column) => `' ' || ${column} || ' '`,
     },
     mysql: {
@@ -80,6 +89,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         placeholder: () => '?',
         regexp: (column, placeholder) =>
             `REGEXP_LIKE(${column}, ${placeholder}, 'i')`,
+        pattern: patternFor,
         // MySQL's || is a logical OR unless PIPES_AS_CONCAT is set.
         pad: (column) => `CONCAT(' ', ${column}, ' ')`,
     },
@@ -88,32 +98,10 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: () => '?',
         regexp: (column, placeholder) => `${column} REGEXP ${placeholder}`,
+        pattern: backtrackingPatternFor,
         pad: (column) => `' ' || ${column} || ' '`,
     },
 };
-
-function knownFields(fields: FieldSpec): string[] {
-    return [
-        ...new Set([
-            ...fields.searchable,
-            ...Object.keys(fields.taggable ?? {}),
-        ]),
-    ];
-}
-
-function resolveField(field: string, fields: FieldSpec): string {
-    const mapped = fields.taggable?.[field];
-
-    if (mapped !== undefined) {
-        return mapped;
-    }
-
-    if (fields.searchable.includes(field)) {
-        return field;
-    }
-
-    throw new UnknownFieldError(field, knownFields(fields));
-}
 
 /**
  * A dotted path is read as a qualified column, so `hours.worked` becomes
@@ -166,7 +154,7 @@ class SqlBuilder {
                 const pattern =
                     this.#matching === 'like'
                         ? likePatternFor(node)
-                        : patternFor(node);
+                        : this.#dialect.pattern(node);
 
                 if (scope !== null) {
                     return this.#match(scope, pattern);
@@ -214,6 +202,12 @@ class SqlBuilder {
      */
     #match(path: string, pattern: string): string {
         const column = columnFor(path, this.#dialect, this.#table);
+
+        // Any text at all matches. MySQL rejects an empty regular expression.
+        if (pattern === '') {
+            return `(${column} IS NOT NULL)`;
+        }
+
         const placeholder = this.#dialect.placeholder(
             this.#offset + this.values.length,
         );

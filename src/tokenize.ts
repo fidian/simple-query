@@ -1,4 +1,4 @@
-import { ParseError } from './errors';
+import { ParseError } from './errors.js';
 
 export type Token =
     | { kind: 'term'; value: string; quoted: boolean; position: number }

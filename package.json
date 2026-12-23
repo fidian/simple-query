@@ -1,14 +1,15 @@
 {
     "name": "@fidian/simple-query",
-    "version": "0.1.0",
-    "description": "A small human-friendly search query language that compiles to both a JavaScript predicate and a MongoDB filter, so a client and a server can agree on what a search means.",
+    "version": "0.2.0",
+    "description": "A small search query language that compiles to a JavaScript predicate, a MongoDB filter and a SQL clause that agree on what matches.",
     "keywords": [
         "search",
         "query",
         "parser",
         "mongodb",
         "filter",
-        "wildcard"
+        "wildcard",
+        "sql"
     ],
     "license": "MIT",
     "author": "Tyler Akins",
@@ -23,9 +24,14 @@
     "types": "dist/index.d.ts",
     "exports": {
         ".": {
-            "types": "./dist/index.d.ts",
-            "import": "./dist/simple-query.js",
-            "require": "./dist/simple-query.cjs"
+            "import": {
+                "types": "./dist/index.d.ts",
+                "default": "./dist/simple-query.js"
+            },
+            "require": {
+                "types": "./dist/cjs/index.d.ts",
+                "default": "./dist/simple-query.cjs"
+            }
         }
     },
     "files": [
@@ -34,17 +40,25 @@
         "README.md"
     ],
     "scripts": {
-        "build": "rm -rf dist && vite build && tsc --emitDeclarationOnly",
+        "build": "rm -rf dist && vite build && tsc && tsc --outDir dist/cjs && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json",
+        "prepack": "npm run build",
         "reinstall": "rm -rf node_modules/ package-lock.json && npm install",
         "test": "vitest run",
         "test:coverage": "vitest run --coverage",
+        "test:package": "node scripts/test-package.mjs",
         "test:watch": "vitest"
     },
     "devDependencies": {
-        "@vitest/coverage-v8": "^3.2.7",
-        "mingo": "^7.2.4",
-        "typescript": "^5.9.3",
-        "vite": "^7.2.4",
-        "vitest": "^3.2.4"
+        "@vitest/coverage-v8": "^5.1.2",
+        "mingo": "^7.2.8",
+        "typescript": "^7.1.2",
+        "vite": "^8.4.5",
+        "vitest": "^5.1.2"
+    },
+    "bugs": {
+        "url": "https://github.com/fidian/simple-query/issues"
+    },
+    "engines": {
+        "node": ">=22"
     }
 }

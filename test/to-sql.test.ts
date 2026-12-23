@@ -39,8 +39,14 @@ describe('toSql', () => {
             `${START}DROP${END}`,
             `${START}TABLE${END}`,
             `${START}person${END}`,
-            '',
         ]);
+    });
+
+    it('does not send an empty regular expression, which MySQL rejects', () => {
+        expect(toSql(parse('*'), ONE, { dialect: 'mysql' })).toEqual({
+            text: '(`name` IS NOT NULL)',
+            values: [],
+        });
     });
 
     it('spreads a bare term across every searchable column', () => {

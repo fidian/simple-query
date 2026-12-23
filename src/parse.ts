@@ -1,6 +1,14 @@
-import { Ast } from './types';
-import { ParseError } from './errors';
-import { Token, tokenize } from './tokenize';
+import { Ast, TermNode } from './types.js';
+import { ParseError } from './errors.js';
+import { Token, tokenize } from './tokenize.js';
+
+/**
+ * How deep the tree may go. Each word joined by AND or OR adds a level, as does
+ * each group, tag and NOT. Everything that walks the tree is recursive, and
+ * without a limit a hostile query overflows the stack with a RangeError instead
+ * of being reported as a bad query.
+ */
+const MAX_DEPTH = 500;
 
 /**
  * Recursive descent with the usual precedence: NOT binds tighter than AND,
@@ -12,6 +20,8 @@ import { Token, tokenize } from './tokenize';
  * which let a group's closing parenthesis be swallowed by the recursion.
  */
 class Parser {
+    readonly #depths = new Map<Ast, number>();
+    #groups = 0;
     #index = 0;
     readonly #lastBareTerm: number;
     readonly #query: string;
@@ -58,6 +68,29 @@ class Parser {
         return token;
     }
 
+    /** Records how deep a new branch of the tree is. Terms count as zero. */
+    #node(node: Exclude<Ast, TermNode>, token: Token): Ast {
+        const children =
+            'operand' in node ? [node.operand] : [node.left, node.right];
+        const depth =
+            1 + Math.max(...children.map((child) => this.#depths.get(child) ?? 0));
+
+        this.#checkDepth(depth, token);
+        this.#depths.set(node, depth);
+
+        return node;
+    }
+
+    #checkDepth(depth: number, token: Token): void {
+        if (depth > MAX_DEPTH) {
+            throw new ParseError(
+                'Query is too long or too deeply nested',
+                this.#query,
+                token.position,
+            );
+        }
+    }
+
     #endPosition(): number {
         return this.#query.length;
     }
@@ -73,7 +106,10 @@ class Parser {
             }
 
             this.#next();
-            left = { type: 'or', left, right: this.#andExpression() };
+            left = this.#node(
+                { type: 'or', left, right: this.#andExpression() },
+                token,
+            );
         }
     }
 
@@ -89,7 +125,10 @@ class Parser {
 
             if (token.kind === 'and') {
                 this.#next();
-                left = { type: 'and', left, right: this.#unary() };
+                left = this.#node(
+                    { type: 'and', left, right: this.#unary() },
+                    token,
+                );
                 continue;
             }
 
@@ -100,7 +139,10 @@ class Parser {
                 token.kind === 'not' ||
                 token.kind === 'open'
             ) {
-                left = { type: 'and', left, right: this.#unary() };
+                left = this.#node(
+                    { type: 'and', left, right: this.#unary() },
+                    token,
+                );
                 continue;
             }
 
@@ -109,15 +151,28 @@ class Parser {
     }
 
     #unary(): Ast {
-        const token = this.#peek();
+        // A loop rather than recursion, so a long run of NOT cannot overflow
+        // the stack before the depth is checked.
+        const nots: Token[] = [];
 
-        if (token && token.kind === 'not') {
+        for (;;) {
+            const token = this.#peek();
+
+            if (!token || token.kind !== 'not') {
+                break;
+            }
+
             this.#next();
-
-            return { type: 'not', operand: this.#unary() };
+            nots.push(token);
         }
 
-        return this.#tagged();
+        let result = this.#tagged();
+
+        for (const token of nots.reverse()) {
+            result = this.#node({ type: 'not', operand: result }, token);
+        }
+
+        return result;
     }
 
     #tagged(): Ast {
@@ -126,11 +181,14 @@ class Parser {
         if (token && token.kind === 'tag') {
             this.#next();
 
-            return {
-                type: 'scope',
-                field: token.name,
-                operand: this.#primary(),
-            };
+            return this.#node(
+                {
+                    type: 'scope',
+                    field: token.name,
+                    operand: this.#primary(),
+                },
+                token,
+            );
         }
 
         return this.#primary();
@@ -177,6 +235,8 @@ class Parser {
         }
 
         if (token.kind === 'open') {
+            this.#groups += 1;
+            this.#checkDepth(this.#groups, token);
             const inner = this.#expression();
             const closing = this.#peek();
 
@@ -189,6 +249,7 @@ class Parser {
             }
 
             this.#next();
+            this.#groups -= 1;
 
             return inner;
         }

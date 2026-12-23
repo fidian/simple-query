@@ -1,4 +1,4 @@
-import { TermNode } from './types';
+import { TermNode } from './types.js';
 
 /**
  * Every backend builds its matching from this one function, so the JavaScript
@@ -98,17 +98,59 @@ function words(text: string): string {
  * character, so `"A/*h"` looks for the word A followed by the word h.
  */
 export function patternFor(term: TermNode): string {
+    return build(term, (fragments) => fragments.join(`${WORD_CLASS}*`));
+}
+
+/**
+ * The same matches as `patternFor`, for engines that backtrack: JavaScript and
+ * the PCRE that MongoDB uses.
+ *
+ * With several interior wildcards, the plain pattern can be retried in every
+ * combination, so `a*a*a*a*a*a*b` against a long run of the letter a takes
+ * seconds or worse. The first place each middle fragment appears is always good
+ * enough, so a lookahead finds it and a backreference consumes it, which gives
+ * the engine nothing to retry. POSIX engines have no lookahead and do not need
+ * this.
+ */
+export function backtrackingPatternFor(term: TermNode): string {
+    return build(term, (fragments) => {
+        const last = fragments.length - 1;
+        let group = term.openStart ? 0 : 1;
+
+        return fragments
+            .map((fragment, index) => {
+                if (index === 0) {
+                    return fragment;
+                }
+
+                if (index === last) {
+                    return `${WORD_CLASS}*${fragment}`;
+                }
+
+                group += 1;
+
+                return `(?=(${WORD_CLASS}*?${fragment}))\\${group}`;
+            })
+            .join('');
+    });
+}
+
+function build(
+    term: TermNode,
+    join: (fragments: string[]) => string,
+): string {
     if (term.quoted) {
         const body = words(term.value);
 
         return body === '' ? '' : `${WORD_START}${body}${WORD_END}`;
     }
 
-    const body = term.value
-        .split('*')
-        .map((fragment) => words(fragment))
-        .filter((fragment) => fragment !== '')
-        .join(`${WORD_CLASS}*`);
+    const body = join(
+        term.value
+            .split('*')
+            .map((fragment) => words(fragment))
+            .filter((fragment) => fragment !== ''),
+    );
 
     if (body === '') {
         // `*` alone, or a term with no word characters in it. Matches
@@ -130,7 +172,7 @@ export function patternFor(term: TermNode): string {
  * different answers for identical input.
  */
 export function regexFor(term: TermNode): RegExp {
-    return new RegExp(patternFor(term), 'i');
+    return new RegExp(backtrackingPatternFor(term), 'i');
 }
 
 /**

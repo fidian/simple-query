@@ -66,6 +66,8 @@ describe('toString', () => {
             'hours.worked:40',
             'NOT NOT a',
             'a AND (b OR (c AND d))',
+            'a:(b:c)',
+            'a:(b:(NOT c)) d',
         ];
 
         for (const query of queries) {

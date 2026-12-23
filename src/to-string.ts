@@ -1,4 +1,4 @@
-import { Ast } from './types';
+import { Ast } from './types.js';
 
 /**
  * Render a parsed query back to text.
@@ -39,7 +39,10 @@ function render(node: Ast): string {
         }
 
         case 'scope':
-            return `${node.field}:${render(node.operand)}`;
+            // `a:b:c` does not parse, so a tag inside a tag keeps its group.
+            return node.operand.type === 'scope'
+                ? `${node.field}:(${render(node.operand)})`
+                : `${node.field}:${render(node.operand)}`;
 
         case 'not':
             return `(NOT ${render(node.operand)})`;
