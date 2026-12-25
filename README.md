@@ -10,7 +10,8 @@ The problem it solves: a table that pages on the server and a table that pages
 in the browser should answer a search the same way. Reimplementing the matching
 rules on each side guarantees they eventually disagree. Here every backend
 builds its matching from one shared function, so agreement is structural rather
-than a thing tests hope for.
+than a thing tests hope for. A few rare characters are
+[the exception](#where-the-backends-still-differ).
 
 ```bash
 npm install @fidian/simple-query
@@ -54,10 +55,11 @@ toString(ast);   // '(TEST AND YORK*)'
 | `name:Tyler` | Only look at the `name` field. |
 | `name:(NOT "Tyler")` | Negation inside a tag needs the parentheses. |
 
-The curly double quotes “ and ” work exactly like the straight one, in any
-combination, because phones and word processors insert them unasked. A backslash
-makes any of the three part of the phrase. A phrase can also be written in
-straight single quotes. The curly ones, ‘ and ’, do not quote anything.
+A phrase can also be written in straight single quotes, or in the curly double
+quotes that phones and word processors insert unasked: “ or ” starts it and
+either one ends it. A phrase in straight quotes only ends at the same straight
+quote. A backslash makes the next character part of the phrase, whatever it is.
+The single curly quotes, ‘ and ’, do not quote anything.
 
 Matching is case-insensitive throughout. `AND`, `OR` and `NOT` are recognized in
 any case. Precedence is the usual one: `NOT` binds tighter than `AND`, which
@@ -90,13 +92,13 @@ The rule follows the query text rather than the parse tree, so in
 Apostrophes and underscores are word characters, so "don't" and `snake_case`
 each stay one word and `"don"` does not match "don't".
 
-Characters outside ASCII are word characters too, so `café`, `日本` and `😀`
-search for exactly that. The exceptions are punctuation and spaces that text
-from a word processor or a web page often holds: curly double quotes, the
-opening single quote, long dashes, `…`, `•`, `«` and `»`, `¡` and `¿`,
-non-breaking and other special spaces, and Chinese, Japanese and full-width
-punctuation. Those separate words, so `hello` finds “hello” and `blue` finds
-"red—blue". The curly apostrophe ’ stays part of its word, as in "don’t".
+Characters outside ASCII are word characters too, so `café`, `日本` and `😀` search
+for exactly that. The exceptions are punctuation and spaces that text from a
+word processor or a web page often holds: curly double quotes, the opening
+single quote, long dashes, `…`, `•`, `«` and `»`, `¡` and `¿`, non-breaking and
+other special spaces, and Chinese, Japanese and full-width punctuation such as
+`、`, `・` and `〔`. Those separate words, so `hello` finds “hello” and `blue`
+finds "red—blue". The curly apostrophe ’ stays part of its word, as in "don’t".
 
 An accent stored as a separate character does not match the single accented
 letter; normalize both sides first when that matters. Upper and lower case are
@@ -142,8 +144,21 @@ Throws `ParseError` with a `position` pointing into the original string.
 
 Queries that nest more than 500 levels are rejected the same way. Every group,
 tag, `NOT` and joined word counts as a level, so this also limits a query to
-about 500 words. Limit the length of untrusted queries further if that is still
-more work than you want to give your database.
+about 500 words. One term or quoted phrase may have at most 8,000 characters,
+1,000 words and 100 wildcards; every database tested accepts that much. Limit
+the length of untrusted queries further if that is still more work than you want
+to give your database.
+
+#### Adding a condition to somebody's query
+
+Join the parsed queries, not the strings. In `owner:"bob" ${search}` a search
+of `x OR y` changes what the `owner:` part means.
+
+```typescript
+const mine = parse('owner:"bob"');
+const theirs = parse(search);      // null when it is empty
+const ast = theirs ? { type: 'and', left: mine, right: theirs } : mine;
+```
 
 ### `toPredicate(ast, options?): (row) => boolean`
 
@@ -173,7 +188,8 @@ column, and PostgreSQL reports an error for an array or a number.
 
 Omitting `fields` puts the predicate in an ad-hoc mode: a bare term scans every
 top-level string or list of strings and any tag is allowed. Convenient for
-matching loose objects, but pass `fields` whenever the results must line up with the others.
+matching loose objects, but pass `fields` whenever the results must line up with
+the others.
 
 ### `toMongo(ast, fields): MongoFilter`
 
@@ -241,9 +257,9 @@ COALESCE(LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!', FALSE)
 so a boundary becomes a literal space and `%` spans anything at all. A term
 beside punctuation can therefore differ: `T*n` matches "Thomas TEST Johnson"
 under LIKE, because `%` crosses the spaces, and does not under the regular
-expression, because an interior `*` stays inside one word. Across the shared test corpus that one
-query is the only divergence, and the suite asserts the list so a new one cannot
-appear unnoticed.
+expression, because an interior `*` stays inside one word. Across the shared
+test corpus that one query is the only divergence, and the suite asserts the
+list so a new one cannot appear unnoticed.
 
 Only a plain space in the column separates words here. Punctuation does not,
 and neither do the curly quotes, long dashes and special spaces listed above:
@@ -293,9 +309,14 @@ that matches every row. Redshift gets only the ASCII part of the list, because n
 other form has been tried there; “hello” in curly quotes is one word to it.
 
 In PostgreSQL the escapes are Unicode only when the database encoding is UTF8 or
-LATIN1. With another encoding, such as WIN1251, they stand for other characters:
-curly quotes and long dashes then do not separate words, and an accented or
-Cyrillic letter that shares a code with `¡`, `«`, `»` or `¿` does.
+LATIN1. In other databases, searches in plain ASCII work, but not all others:
+
+- WIN1252, WIN1251, LATIN9 and the like: curly quotes and long dashes do not
+  separate words, and a letter that shares a code with `¡`, `«`, `»` or `¿`
+  does. `don’t` with a curly apostrophe is never found, so `NOT don’t` returns
+  every row. With the `C` locale, letters outside ASCII match in one case only.
+- SQL_ASCII: letters outside ASCII are compared byte by byte, so `café` also
+  finds "cafè" and `"café"` finds nothing.
 
 The groups capture rather than using `(?:`, since non-capturing groups are a Perl
 extension and Redshift only enables Perl-compatible matching behind a flag that
@@ -322,11 +343,11 @@ In the normal matching mode, `toSql` and `toMongo` return the same rows as
 
 | Search | Backend | Difference |
 | --- | --- | --- |
-| `ﬃ`, `ﬁ` and other joined letters typed in the search | MySQL | also finds "ffi", "fi" |
-| `İ` or `ŉ` | MySQL | also finds the same letter stored as two characters |
-| `ǆ`, `ǉ`, `ǌ`, `ǳ` | PostgreSQL | misses the title case `ǅ`, `ǈ`, `ǋ`, `ǲ` |
+| letters that Unicode gave a second case recently, such as `Ᲊ`, and the pairs `ΐ`/`ΐ`, `ΰ`/`ΰ` and `ﬅ`/`ﬆ` | MongoDB, MariaDB, CockroachDB, DuckDB | finds only the case that was typed, until the database updates its Unicode tables |
 | a character that the database encoding does not have, such as `日` in LATIN1 | PostgreSQL | reports an error |
 | anything, in a column with a nondeterministic collation | PostgreSQL | reports an error; PostgreSQL 18 accepts `matching: 'like'` |
+| an interior wildcard after a leading one, such as `*a*b`, on a word of about a million characters | MySQL | reports a timeout |
+| half of a surrogate pair in the text | JavaScript | databases store U+FFFD in its place, and a search for either looks for U+FFFD |
 | punctuation and case outside ASCII | Redshift | not tested |
 
 `matching: 'like'` leaves more to the database. SQLite's `LOWER` only folds
@@ -336,11 +357,31 @@ of MySQL and MariaDB ignore accents, so `café` also finds "cafeteria". A
 character that a latin1 column or connection cannot hold can cause an error or
 wrong results.
 
-A term with several interior wildcards, such as `a*b*c`, uses a lookahead and a
-backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, so that a
-hostile query cannot make the engine backtrack for minutes.
-`backtrackingPatternFor` builds that form and `patternFor` builds the plain one
-the other SQL engines get.
+A term with interior wildcards, such as `a*b*c`, uses a lookahead and a
+backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, because those
+engines backtrack: with the plain pattern a hostile query could keep them busy
+for minutes. This way the time grows with the length of the text, not with its
+square or worse. `backtrackingPatternFor` builds that form and `patternFor`
+builds the plain one for the other SQL engines, which do not backtrack.
+
+In MongoDB and MariaDB, a long phrase uses a form that only PCRE understands,
+because both limit the length of a pattern. JavaScript reimplementations of the
+MongoDB query language reject such a filter.
+
+## Upgrading from 0.2.0
+
+- **Characters outside ASCII are part of a word.** `café` no longer finds "caf"
+  or "cafeteria", and `日本` no longer finds every row. Common punctuation and
+  spaces outside ASCII still separate words.
+- **“ and ” quote a phrase.** A curly quote without a partner is a `ParseError`.
+  Such quotes inside straight quotes are plain text, as before.
+- **`toPredicate` looks inside lists of text.** `tags:red` finds a row with the
+  tags `["red", "blue"]`, so `NOT tags:red` no longer does.
+- **CockroachDB needs `dialect: 'cockroachdb'`.** It rejects the patterns that
+  `'postgres'` now produces.
+- **The patterns changed, and differ per database.** Adjust tests or caches that
+  compare them, and compare parsed queries instead where you can.
+- **Very long terms are a `ParseError`.** See [`parse`](#parsequery-string-ast--null).
 
 ## Development
 
