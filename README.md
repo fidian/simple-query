@@ -201,7 +201,7 @@ ever select among the fields you declared.
 
 ```typescript
 toSql(ast, fields, {
-    dialect: 'postgres',   // 'postgres' | 'redshift' | 'mysql' | 'sqlite'
+    dialect: 'postgres',   // see the table below
     table: 'person',       // optional, qualifies unqualified columns
     parameterOffset: 1,    // where $1, $2, ... start
 });
@@ -215,12 +215,16 @@ schemas differ.
 | Dialect | Comparison | Placeholders |
 | --- | --- | --- |
 | `postgres` | `col ~* $1` | `$1`, `$2`, … |
+| `cockroachdb` | `col ~* $1` | `$1`, `$2`, … |
 | `redshift` | `REGEXP_INSTR(col, $1, 1, 1, 0, 'i') != 0` | `$1`, `$2`, … |
 | `mysql` | `REGEXP_LIKE(col, ?, 'i')` | `?` |
+| `mariadb` | `col REGEXP ?` | `?` |
 | `sqlite` | `col REGEXP ?` | `?` |
+| `duckdb` | `REGEXP_MATCHES(col, ?, 'i')` | `?` |
 
 Redshift is reached through the PostgreSQL driver, so the placeholders match
-even though the comparison does not.
+even though the comparison does not. CockroachDB has its own choice, because it
+rejects the pattern that PostgreSQL gets.
 
 #### `matching: 'like'`
 
@@ -280,7 +284,7 @@ Only the spelling of the list differs. A PostgreSQL database with LATIN1
 encoding, or a MySQL connection set to latin1, fails on a pattern that holds
 characters such as “ or —, even when the search is plain ASCII. So the part of
 the list outside ASCII is written as `\u201c` for PostgreSQL and as `\x{201c}`
-for MySQL, and as the characters themselves for JavaScript, MongoDB and SQLite.
+for MySQL and MariaDB, and as the characters themselves for the rest.
 Redshift gets only the ASCII part, because no other form has been tried there;
 “hello” in curly quotes is one word to it.
 
@@ -313,7 +317,7 @@ case. A PostgreSQL database with the `C` locale finds `café` but not `CAFÉ` wh
 searching for `café`. MySQL's default collation ignores accents under `LIKE`.
 
 A term with several interior wildcards, such as `a*b*c`, uses a lookahead and a
-backreference in JavaScript, MongoDB and SQLite, so that a hostile query cannot
+backreference in JavaScript, MongoDB, MariaDB and SQLite, so that a hostile query cannot
 make the engine backtrack for minutes. `backtrackingPatternFor` builds that form
 and `patternFor` builds the plain one the other SQL engines get.
 
@@ -333,9 +337,10 @@ MongoDB's query language), and `toSql` in both matching modes against a real
 SQLite database — and fails if any of them disagree unexpectedly.
 
 mingo and SQLite are development dependencies of the test suite only; the
-package itself installs nothing. PostgreSQL, Redshift and MySQL output is
-generated from their documented syntax and asserted structurally, but only
-SQLite runs live.
+package itself installs nothing. Only SQLite runs live in the suite. For the
+others the suite checks the text of the output. Version 0.3.0 was also compared
+with the predicate on real PostgreSQL 18, CockroachDB 25.4, MySQL 9, MariaDB 12,
+DuckDB and MongoDB 8 servers. Redshift has never been tested on a real one.
 
 ## License
 

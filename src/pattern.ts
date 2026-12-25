@@ -55,7 +55,7 @@ export const SEPARATORS = {
     literal: ASCII_SEPARATORS + OTHER_SEPARATORS,
     /** `\u2014`, for PostgreSQL. */
     unicodeEscapes: ASCII_SEPARATORS + escapeWith('\\u', ''),
-    /** `\x{2014}`, for ICU, which MySQL uses, and for PCRE. */
+    /** `\x{2014}`, for ICU and PCRE, which MySQL and MariaDB use. */
     bracedEscapes: ASCII_SEPARATORS + escapeWith('\\x{', '}'),
     /** Without the characters outside ASCII. */
     ascii: ASCII_SEPARATORS,

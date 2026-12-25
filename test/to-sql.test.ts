@@ -162,6 +162,42 @@ describe('toSql', () => {
             });
         });
 
+        it('uses the REGEXP operator for MariaDB', () => {
+            // `(?i)` because the operator has no flag and would otherwise ask
+            // the collation of the column.
+            expect(toSql(parse('a'), ONE, { dialect: 'mariadb' })).toEqual({
+                text: 'COALESCE(`name` REGEXP ?, FALSE)',
+                values: [`(?i)${startOf(BRACED)}a`],
+            });
+            expect(toSql(parse('*'), ONE, { dialect: 'mariadb' })).toEqual({
+                text: '(`name` IS NOT NULL)',
+                values: [],
+            });
+        });
+
+        it('gives MariaDB, which backtracks, the safe form', () => {
+            expect(
+                toSql(parse('a*b*c'), ONE, { dialect: 'mariadb' }).values[0],
+            ).toContain('\\2');
+        });
+
+        it('uses the PostgreSQL operator for CockroachDB', () => {
+            // With the characters themselves: it rejects `\u2014`.
+            expect(
+                toSql(parse('a b'), ONE, { dialect: 'cockroachdb' }),
+            ).toEqual({
+                text: '(COALESCE("name" ~* $1, FALSE) AND COALESCE("name" ~* $2, FALSE))',
+                values: [`${START}a${END}`, `${START}b`],
+            });
+        });
+
+        it('uses REGEXP_MATCHES for DuckDB', () => {
+            expect(toSql(parse('a'), ONE, { dialect: 'duckdb' })).toEqual({
+                text: "COALESCE(REGEXP_MATCHES(\"name\", ?, 'i'), FALSE)",
+                values: [`${START}a`],
+            });
+        });
+
         it('uses the REGEXP operator for SQLite', () => {
             expect(toSql(parse('a'), ONE, { dialect: 'sqlite' })).toEqual({
                 text: 'COALESCE("name" REGEXP ?, FALSE)',
@@ -180,16 +216,19 @@ describe('toSql', () => {
         it('sends the same pattern to every dialect, spelled its way', () => {
             const spellings = {
                 postgres: UNICODE,
+                cockroachdb: LITERAL,
                 redshift: ASCII,
                 mysql: BRACED,
+                mariadb: BRACED,
                 sqlite: LITERAL,
+                duckdb: LITERAL,
             } as const;
 
             for (const [dialect, sep] of Object.entries(spellings)) {
                 expect(
                     toSql(parse('a-b c'), ONE, {
                         dialect: dialect as SqlDialect,
-                    }).values,
+                    }).values.map((value) => value.replace('(?i)', '')),
                     dialect,
                 ).toEqual([
                     `${startOf(sep)}a[${sep}]+b${endOf(sep)}`,
@@ -201,7 +240,12 @@ describe('toSql', () => {
         it('sends only ASCII where the database may not use Unicode', () => {
             // A PostgreSQL database with LATIN1 encoding rejects a pattern
             // that holds a curly quote, even when the search is plain ASCII.
-            for (const dialect of ['postgres', 'redshift', 'mysql'] as const) {
+            for (const dialect of [
+                'postgres',
+                'redshift',
+                'mysql',
+                'mariadb',
+            ] as const) {
                 expect(
                     toSql(parse('a-b c*d'), ONE, { dialect }).values.join(''),
                     dialect,
@@ -225,13 +269,14 @@ describe('toSql', () => {
             });
         });
 
-        it('uses CONCAT for MySQL, where || is a logical OR', () => {
-            expect(
-                toSql(parse('a'), ONE, { dialect: 'mysql', matching: 'like' })
-                    .text,
-            ).toBe(
-                "COALESCE(LOWER(CONCAT(' ', `name`, ' ')) LIKE ? ESCAPE '!', FALSE)",
-            );
+        it('uses CONCAT where || is a logical OR', () => {
+            for (const dialect of ['mysql', 'mariadb'] as const) {
+                expect(
+                    toSql(parse('a'), ONE, { dialect, matching: 'like' }).text,
+                ).toBe(
+                    "COALESCE(LOWER(CONCAT(' ', `name`, ' ')) LIKE ? ESCAPE '!', FALSE)",
+                );
+            }
         });
 
         it('anchors a word with spaces and opens a prefix', () => {
@@ -243,13 +288,18 @@ describe('toSql', () => {
             ).toEqual(['% first %', '% tes%']);
         });
 
-        it('pads with || for Redshift, as for PostgreSQL', () => {
-            expect(
-                toSql(parse('a'), ONE, { dialect: 'redshift', matching: 'like' })
-                    .text,
-            ).toBe(
-                `COALESCE(LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!', FALSE)`,
-            );
+        it('pads with || for the relatives of PostgreSQL', () => {
+            for (const [dialect, placeholder] of [
+                ['redshift', '$1'],
+                ['cockroachdb', '$1'],
+                ['duckdb', '?'],
+            ] as const) {
+                expect(
+                    toSql(parse('a'), ONE, { dialect, matching: 'like' }).text,
+                ).toBe(
+                    `COALESCE(LOWER(' ' || "name" || ' ') LIKE ${placeholder} ESCAPE '!', FALSE)`,
+                );
+            }
         });
 
         it('escapes LIKE metacharacters in the search text', () => {

@@ -8,7 +8,14 @@ import {
 } from './pattern.js';
 import { resolveField } from './fields.js';
 
-export type SqlDialect = 'postgres' | 'redshift' | 'mysql' | 'sqlite';
+export type SqlDialect =
+    | 'postgres'
+    | 'cockroachdb'
+    | 'redshift'
+    | 'mysql'
+    | 'mariadb'
+    | 'sqlite'
+    | 'duckdb';
 
 /**
  * How a column is compared against a term.
@@ -27,8 +34,8 @@ export interface SqlOptions {
     matching?: SqlMatching;
 
     /**
-     * Where numbered placeholders start. Only PostgreSQL numbers them; raise
-     * this when splicing the clause into a query that already binds values.
+     * Where numbered placeholders start. Only PostgreSQL, CockroachDB and
+     * Redshift number them; raise this when splicing the clause into a query that already binds values.
      */
     parameterOffset?: number;
 
@@ -75,6 +82,15 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         pattern: (term) => patternFor(term, SEPARATORS.unicodeEscapes),
         pad: (column) => `' ' || ${column} || ' '`,
     },
+    cockroachdb: {
+        // PostgreSQL syntax, but the regular expressions are those of Go,
+        // which reject PostgreSQL's escapes. The encoding is always UTF-8.
+        quote: (identifier) => quoteWith(identifier, '"'),
+        placeholder: (index) => `$${index}`,
+        regexp: (column, placeholder) => `${column} ~* ${placeholder}`,
+        pattern: (term) => patternFor(term),
+        pad: (column) => `' ' || ${column} || ' '`,
+    },
     redshift: {
         // Reached through the PostgreSQL driver, so the placeholders match,
         // but the comparison does not: REGEXP_INSTR takes the case-insensitive
@@ -96,6 +112,31 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         pattern: (term) => patternFor(term, SEPARATORS.bracedEscapes),
         // MySQL's || is a logical OR unless PIPES_AS_CONCAT is set.
         pad: (column) => `CONCAT(' ', ${column}, ' ')`,
+    },
+    mariadb: {
+        quote: (identifier) => quoteWith(identifier, '`'),
+        placeholder: () => '?',
+        regexp: (column, placeholder) => `${column} REGEXP ${placeholder}`,
+        // MariaDB has no REGEXP_LIKE and so no flag for the case; without
+        // `(?i)` the collation of the column would decide. It uses PCRE, so it
+        // backtracks.
+        pattern: (term) => {
+            const pattern = backtrackingPatternFor(
+                term,
+                SEPARATORS.bracedEscapes,
+            );
+
+            return pattern === '' ? '' : `(?i)${pattern}`;
+        },
+        pad: (column) => `CONCAT(' ', ${column}, ' ')`,
+    },
+    duckdb: {
+        quote: (identifier) => quoteWith(identifier, '"'),
+        placeholder: () => '?',
+        regexp: (column, placeholder) =>
+            `REGEXP_MATCHES(${column}, ${placeholder}, 'i')`,
+        pattern: (term) => patternFor(term),
+        pad: (column) => `' ' || ${column} || ' '`,
     },
     sqlite: {
         // SQLite has no built-in REGEXP; see sqliteRegexp below.
