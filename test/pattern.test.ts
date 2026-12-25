@@ -239,6 +239,12 @@ describe('the search text, spelled for one engine', () => {
         ['😀', '\\U0001f600', '\\x{1f600}', '\\x{1f600}'],
     ];
 
+    it.each([...'ǅǈǋǲ'])('%s is a range for PostgreSQL', (letter) => {
+        const code = `\\u0${letter.charCodeAt(0).toString(16)}`;
+
+        expect(patternFor(word(letter), POSTGRES)).toContain(`${code}-${code}`);
+    });
+
     for (const [text, postgres, mysql, mariadb] of cases) {
         it(text, () => {
             const whole = { ...word(text), openStart: true, openEnd: true };

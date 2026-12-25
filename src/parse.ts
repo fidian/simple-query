@@ -234,7 +234,6 @@ class Parser {
             if (token.quoted) {
                 this.#checkLength(token.value, token);
 
-
                 return {
                     type: 'term',
                     value: token.value,

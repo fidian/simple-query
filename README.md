@@ -162,6 +162,12 @@ const theirs = parse(search);      // null when it is empty
 const ast = theirs ? { type: 'and', left: mine, right: theirs } : mine;
 ```
 
+To hide rows from somebody, use a field that only your program sets, not a
+search through text that others can write. This matters most for `NOT` with
+several wildcards, such as `NOT *b*x`: a very long word in the text can make
+MongoDB or MariaDB [miss the match](#where-the-backends-still-differ), and then
+the hidden row shows up.
+
 ### `toPredicate(ast, options?): (row) => boolean`
 
 ```typescript
@@ -348,7 +354,7 @@ In the normal matching mode, `toSql` and `toMongo` return the same rows as
 | letters that Unicode gave a second case recently, such as `Ᲊ`, and the pairs `ΐ`/`ΐ`, `ΰ`/`ΰ` and `ﬅ`/`ﬆ` | MongoDB, MariaDB, CockroachDB, DuckDB | finds only the case that was typed, until the database updates its Unicode tables |
 | a character that the database encoding does not have, such as `日` in LATIN1 | PostgreSQL | reports an error |
 | anything, in a column with a nondeterministic collation | PostgreSQL | reports an error; PostgreSQL 18 accepts `matching: 'like'` |
-| several wildcards, such as `*b*x`, on one word of more than 100,000 letters (MongoDB) or 5 million (MariaDB) | MongoDB, MariaDB | can miss the row without an error, so `NOT` returns it |
+| several wildcards, such as `*b*x`, when any word in the text has more than 100,000 letters (MongoDB) or 5 million (MariaDB), even if a later word matches | MongoDB, MariaDB | can miss the row without an error, so `NOT` returns it |
 | the same, or a phrase, on a word or a run of spaces of about a million characters | MySQL | reports a timeout |
 | half of a surrogate pair in the text | JavaScript | databases store U+FFFD in its place, and a search for either looks for U+FFFD |
 | punctuation and case outside ASCII | Redshift | not tested |
@@ -383,7 +389,7 @@ builds the plain one for the other SQL engines, which do not backtrack.
 - **`patternFor` is for JavaScript-like engines.** Its result now holds `\x00`,
   which PostgreSQL and Redshift reject. Use `toSql`, which writes the pattern
   for each database.
-- **Very long terms are a `ParseError`.** See [`parse`](#parsequery-string-ast--null).
+- **Very long terms, and tags with more than 100 parts, are a `ParseError`.** See [`parse`](#parsequery-string-ast--null).
 - **Browsers need `String.prototype.toWellFormed`**, which is newer than ES2022:
   Chrome 111, Firefox 119 or Safari 16.4.
 
