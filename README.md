@@ -249,10 +249,44 @@ schemas differ.
 | `mariadb` | `col REGEXP ?` | `?` |
 | `sqlite` | `col REGEXP ?` | `?` |
 | `duckdb` | `REGEXP_MATCHES(col, ?, 'i')` | `?` |
+| `sqlserver` | `REGEXP_LIKE(REGEXP_REPLACE(col, …), @p1, 'i')` | `@p1`, `@p2`, … |
+| `oracle` | `REGEXP_REPLACE(col, …) LIKE :1`, only with `matching: 'like'` | `:1`, `:2`, … |
 
 Redshift is reached through the PostgreSQL driver, so the placeholders match
 even though the comparison does not. CockroachDB has its own choice, because it
 rejects the pattern that PostgreSQL gets.
+
+**SQL Server** has regular expressions from SQL Server 2025, in a database with
+compatibility level 170. Anything older reports that `REGEXP_LIKE` is not a
+function; use `matching: 'like'` there. Name the parameters `p1`, `p2` and so on:
+
+```typescript
+const { text, values } = toSql(ast, fields, { dialect: 'sqlserver' });
+const request = pool.request();
+values.forEach((value, index) => request.input(`p${index + 1}`, value));
+await request.query(`SELECT * FROM person WHERE ${text}`);
+```
+
+These searches read every row and are slower than `LIKE`, so narrow the rows down
+with other conditions where you can. A text of more than 2 MB is an error, which
+fails the whole search.
+
+**Oracle** needs `matching: 'like'`; without it `toSql` throws an error. Its
+regular expressions have no protection against searches such as `*a*a*b`, which
+keep the server busy for minutes on a single long word. Instead, the SQL turns
+everything that separates words into spaces, so `LIKE` finds the same words as the
+other databases, also next to punctuation. Only an interior `*` is less strict:
+it can cross into the next word. Some more things to know about Oracle:
+
+- Column names are quoted, and so case-sensitive. A column created as `name` is
+  called `NAME`.
+- An empty text is null, so `*` does not find it and `NOT *` does.
+- U+0000 in a text does not separate words.
+- The session needs a sort order for one language, such as `BINARY` or `GERMAN`. A
+  multilingual one, such as `GENERIC_M`, gives the error ORA-12728. Then use
+  `ALTER SESSION SET NLS_SORT = BINARY`.
+- The database character set has to be AL32UTF8, the default. No other was
+  tested.
 
 #### `matching: 'like'`
 
@@ -271,9 +305,12 @@ expression, because an interior `*` stays inside one word. Across the shared
 test corpus that one query is the only divergence, and the suite asserts the
 list so a new one cannot appear unnoticed.
 
-Only a plain space in the column separates words here. Punctuation does not,
-and neither do the curly quotes, long dashes and special spaces listed above:
-`hello` does not find “hello” with `matching: 'like'`.
+Except in Oracle, only a plain space in the column separates words here.
+Punctuation does not, and neither do the curly quotes, long dashes and special
+spaces listed above: `hello` does not find “hello” with `matching: 'like'`.
+
+In SQL Server, `matching: 'like'` uses nothing newer than SQL Server 2008. It
+ignores the collation of the column, so `café` does not find "cafe" there.
 
 Case folding is explicit because the engines disagree: `LIKE` folds case in
 SQLite, does not in PostgreSQL, and asks the collation in MySQL. The escape
@@ -328,11 +365,17 @@ LATIN1. In other databases, searches in plain ASCII work, but not all others:
 - SQL_ASCII: letters outside ASCII are compared byte by byte, so `café` also
   finds "cafè" and `"café"` finds nothing.
 
+SQL Server turns the separators into spaces first and then looks for a pattern
+such as `(^|[ ])red([ ]|$)`, because a long phrase would not fit in the 4,000
+characters it accepts. The column is converted to `NVARCHAR(MAX)`: for a
+`VARCHAR` column, SQL Server would turn `日本` in the pattern into `??`.
+
 The groups capture rather than using `(?:`, since non-capturing groups are a Perl
 extension and Redshift only enables Perl-compatible matching behind a flag that
 costs real performance.
 
-**Every SQL comparison is wrapped in `COALESCE(..., FALSE)`.** SQL's
+**Every SQL comparison is wrapped in `COALESCE(..., FALSE)`**, or for SQL Server
+and Oracle in `(col IS NOT NULL AND ...)`, because they lack `FALSE`. SQL's
 three-valued logic would otherwise change what `NOT` means: a null column makes
 the comparison null, `NOT null` is null, and the row silently drops out. The
 other two backends treat a missing value as "does not match", so negating it has
@@ -353,17 +396,21 @@ In the normal matching mode, `toSql` and `toMongo` return the same rows as
 
 | Search | Backend | Difference |
 | --- | --- | --- |
-| letters that Unicode gave a second case recently, such as `Ᲊ`, and the pairs `ΐ`/`ΐ`, `ΰ`/`ΰ` and `ﬅ`/`ﬆ` | MongoDB, MariaDB, CockroachDB, DuckDB | finds only the case that was typed, until the database updates its Unicode tables |
+| letters that Unicode gave a second case recently, such as `Ᲊ`, and the pairs `ΐ`/`ΐ`, `ΰ`/`ΰ` and `ﬅ`/`ﬆ` | MongoDB, MariaDB, CockroachDB, DuckDB, SQL Server | finds only the case that was typed, until the database updates its Unicode tables |
 | a character that the database encoding does not have, such as `日` in LATIN1 | PostgreSQL | reports an error |
 | anything, in a column with a nondeterministic collation | PostgreSQL | reports an error; PostgreSQL 18 accepts `matching: 'like'` |
 | several wildcards, such as `*b*x`, when any word in the text has more than 100,000 letters (MongoDB) or 5 million (MariaDB), even if a later word matches | MongoDB, MariaDB | can miss the row without an error, so `NOT` returns it |
 | the same, or a phrase, on a word or a run of spaces of about a million characters | MySQL | reports a timeout |
 | half of a surrogate pair in the text | JavaScript | databases store U+FFFD in its place, and a search for either looks for U+FFFD |
+| any, when a text in the column is larger than 2 MB | SQL Server | reports an error |
 | punctuation and case outside ASCII | Redshift | not tested |
+| all of them | Oracle | only has [`matching: 'like'`](#matching-like) |
 
 `matching: 'like'` leaves more to the database. SQLite's `LOWER` only folds
 ASCII, so `café` does not find "CAFÉ" and `москва` does not find "Москва"; the
-same goes for a PostgreSQL database with the `C` locale. The default collations
+same goes for a PostgreSQL database with the `C` locale. Rare second forms of a
+letter, such as `ſ` for `s`, `ϑ` for `θ` or `ς` for `σ`, are only found as typed,
+and most databases take `İ` for an `i`. The default collations
 of MySQL and MariaDB ignore accents, so `café` also finds "cafeteria". A
 character that a latin1 column or connection cannot hold can cause an error or
 wrong results.
@@ -381,8 +428,7 @@ builds the plain one for the other SQL engines, which do not backtrack.
   or "cafeteria", and `日本` no longer finds every row. Common punctuation and
   spaces outside ASCII still separate words.
 - **“ ”, „ “ and „ ” quote a phrase.** A curly quote without a partner is a
-  `ParseError`.
-  Such quotes inside straight quotes are plain text, as before.
+  `ParseError`. Such quotes inside straight quotes are plain text, as before.
 - **`toPredicate` looks inside lists of text.** `tags:red` finds a row with the
   tags `["red", "blue"]`, so `NOT tags:red` no longer does.
 - **CockroachDB needs `dialect: 'cockroachdb'`.** It rejects the patterns that
@@ -415,7 +461,8 @@ mingo and SQLite are development dependencies of the test suite only; the
 package itself installs nothing. Only SQLite runs live in the suite. For the
 others the suite checks the text of the output. Version 0.3.0 was also compared
 with the predicate on real PostgreSQL 18, CockroachDB 25.4, MySQL 9, MariaDB 12,
-DuckDB and MongoDB 8 servers. Redshift has never been tested on a real one.
+DuckDB, MongoDB 8, SQL Server 2025 and Oracle 26ai servers. Older versions of SQL
+Server and Oracle, and Azure SQL, were not tested. Redshift has never been tested on a real one.
 
 ## License
 

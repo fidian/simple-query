@@ -274,6 +274,44 @@ export const MYSQL: Spelling = {
 };
 
 /**
+ * The separators with every character written as an escape, so that they can be
+ * part of the SQL itself. The hyphens left over are those of the ranges.
+ */
+function escapedSeparators(
+    first: string,
+    write: (character: string) => string,
+): string {
+    return `${first}${ASCII_SEPARATORS.slice(1)}${OTHER_SEPARATORS}`
+        .replace('\\', '')
+        .replace(/[^-]/g, write);
+}
+
+/**
+ * SQL Server replaces every separator by a space before it compares, because it
+ * accepts patterns of up to 4,000 characters, and a phrase that repeats the
+ * list is longer. This is the pattern for that; `SQLSERVER` is the spelling for
+ * the text after it.
+ */
+export const SQLSERVER_SEPARATORS = `[${escapedSeparators('\0', bracedEscape)}]`;
+
+/**
+ * The same for Oracle, which compares with LIKE after that. Written for its
+ * UNISTR, because its regular expressions have no escapes. They cannot hold
+ * U+0000 either. The tab and the space are there twice: most European sort
+ * orders (NLS_SORT) leave them out of the range.
+ */
+export const ORACLE_SEPARATORS = `[${escapedSeparators(
+    '\t \x01',
+    (character) =>
+        `\\${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+)}]`;
+
+export const SQLSERVER: Spelling = {
+    separators: ' ',
+    word: escape,
+};
+
+/**
  * Word boundaries, written out rather than as `\b`. Two reasons, either of
  * which alone would be enough:
  *
@@ -463,9 +501,18 @@ function escapeLike(text: string): string {
     return text.replace(/[!%_]/g, `${LIKE_ESCAPE}$&`);
 }
 
+/**
+ * One character for one character, as databases do it. JavaScript makes ς of the
+ * Σ at the end of a word, and an i with a separate dot of İ, so ΣΟΦΟΣ and
+ * İstanbul would not even find themselves.
+ */
+function lowerCase(text: string): string {
+    return text.replace(/Σ/g, 'σ').replace(/İ/g, 'i').toLowerCase();
+}
+
 function likeWords(text: string): string {
     return split(text)
-        .map((word) => escapeLike(word))
+        .map((word) => lowerCase(escapeLike(word)))
         .join(' ');
 }
 
@@ -494,7 +541,7 @@ export function likePatternFor(term: TermNode): string {
     if (term.quoted) {
         const body = likeWords(term.value);
 
-        return (body === '' ? '%' : `% ${body} %`).toLowerCase();
+        return body === '' ? '%' : `% ${body} %`;
     }
 
     const body = term.value
@@ -510,5 +557,5 @@ export function likePatternFor(term: TermNode): string {
     const start = term.openStart ? '%' : '% ';
     const end = term.openEnd ? '%' : ' %';
 
-    return `${start}${body}${end}`.toLowerCase();
+    return `${start}${body}${end}`;
 }

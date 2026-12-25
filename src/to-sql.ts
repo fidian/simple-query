@@ -5,10 +5,13 @@ import {
     likePatternFor,
     MARIADB,
     MYSQL,
+    ORACLE_SEPARATORS,
     patternFor,
     POSTGRES,
     REDSHIFT,
     SCRIPT,
+    SQLSERVER,
+    SQLSERVER_SEPARATORS,
 } from './pattern.js';
 import { resolveField } from './fields.js';
 
@@ -19,7 +22,9 @@ export type SqlDialect =
     | 'mysql'
     | 'mariadb'
     | 'sqlite'
-    | 'duckdb';
+    | 'duckdb'
+    | 'sqlserver'
+    | 'oracle';
 
 /**
  * How a column is compared against a term.
@@ -34,12 +39,13 @@ export type SqlMatching = 'regexp' | 'like';
 export interface SqlOptions {
     dialect: SqlDialect;
 
-    /** Defaults to 'regexp'. */
+    /** Defaults to 'regexp'. Oracle only has 'like'. */
     matching?: SqlMatching;
 
     /**
-     * Where numbered placeholders start. Only PostgreSQL, CockroachDB and
-     * Redshift number them; raise this when splicing the clause into a query that already binds values.
+     * Where numbered placeholders start. PostgreSQL, CockroachDB, Redshift,
+     * SQL Server and Oracle number them; raise this when splicing the clause
+     * into a query that already binds values.
      */
     parameterOffset?: number;
 
@@ -54,7 +60,30 @@ export interface SqlResult {
     values: string[];
 }
 
+/** How an engine writes conditions that hold for every row or for none. */
+interface Truth {
+    always: string;
+    never: string;
+    /** The comparison, but false rather than null when the column is null. */
+    known(column: string, comparison: string): string;
+}
+
+const BOOLEANS: Truth = {
+    always: 'TRUE',
+    never: 'FALSE',
+    known: (_column, comparison) => `COALESCE(${comparison}, FALSE)`,
+};
+
+/** SQL Server, and Oracle before 23ai, have conditions but no boolean values. */
+const CONDITIONS: Truth = {
+    always: '1 = 1',
+    never: '1 = 0',
+    known: (column, comparison) => `(${column} IS NOT NULL AND ${comparison})`,
+};
+
 interface DialectSpec {
+    /** Defaults to BOOLEANS. */
+    truth?: Truth;
     quote(identifier: string): string;
     placeholder(index: number): string;
     /** Compares without regard to case, whatever the column's collation. */
@@ -74,8 +103,27 @@ function likeMatch(dialect: DialectSpec, column: string, placeholder: string) {
     return `LOWER(${dialect.pad(column)}) LIKE ${placeholder} ESCAPE '${LIKE_ESCAPE}'`;
 }
 
-function quoteWith(identifier: string, character: string): string {
-    return `${character}${identifier.split(character).join(character + character)}${character}`;
+function quoteWith(identifier: string, open: string, close = open): string {
+    return `${open}${identifier.split(close).join(close + close)}${close}`;
+}
+
+/**
+ * On a VARCHAR column, SQL Server converts the pattern to the code page of the
+ * column. There `日本` becomes `??`, which matches every row, and in some code
+ * pages é becomes e. MAX, because a long text is cut off otherwise when the
+ * spaces for LIKE are added.
+ */
+function asNvarchar(column: string): string {
+    return `CAST(${column} AS NVARCHAR(MAX))`;
+}
+
+/**
+ * Oracle's regular expressions try every combination, and have neither a
+ * lookahead nor another way to prevent it: a search for `*a*a*b` in one word of
+ * 500 letters keeps the server busy for minutes. They also stop at 512 bytes.
+ */
+function noRegexp(): never {
+    throw new Error("The oracle dialect needs matching: 'like'");
 }
 
 const DIALECTS: Record<SqlDialect, DialectSpec> = {
@@ -137,6 +185,34 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         pattern: (term) => patternFor(term),
         pad: (column) => `' ' || ${column} || ' '`,
     },
+    sqlserver: {
+        truth: CONDITIONS,
+        quote: (identifier) => quoteWith(identifier, '[', ']'),
+        placeholder: (index) => `@p${index}`,
+        // The list of separators never changes, so it is written in the SQL.
+        // SQL Server prepares such a pattern once, but one in a parameter again
+        // for each row.
+        regexp: (column, placeholder) =>
+            `REGEXP_LIKE(REGEXP_REPLACE(${asNvarchar(column)}, N'${SQLSERVER_SEPARATORS}', N' '), ${placeholder}, 'i')`,
+        pattern: (term) => patternFor(term, SQLSERVER),
+        // The collation is there because others ignore accents, or characters
+        // newer than they are, such as emoji.
+        pad: (column) =>
+            `(N' ' + ${asNvarchar(column)} + N' ') COLLATE Latin1_General_100_BIN2`,
+    },
+    oracle: {
+        truth: CONDITIONS,
+        quote: (identifier) => quoteWith(identifier, '"'),
+        placeholder: (index) => `:${index}`,
+        regexp: noRegexp,
+        pattern: noRegexp,
+        // Every run of separators becomes one space, which makes LIKE find the
+        // same words as the regular expressions of the others. As a CLOB,
+        // because a full VARCHAR2 has no room for the two spaces, and because
+        // the settings of the session cannot make LIKE ignore accents in one.
+        pad: (column) =>
+            `' ' || REGEXP_REPLACE(TO_CLOB(${column}), TO_CHAR(UNISTR('${ORACLE_SEPARATORS}+')), ' ') || ' '`,
+    },
     sqlite: {
         // SQLite has no built-in REGEXP; see sqliteRegexp below.
         quote: (identifier) => quoteWith(identifier, '"'),
@@ -174,6 +250,7 @@ function columnFor(
 
 class SqlBuilder {
     readonly #dialect: DialectSpec;
+    readonly #truth: Truth;
     readonly #fields: FieldSpec;
     readonly #matching: SqlMatching;
     readonly #offset: number;
@@ -190,6 +267,8 @@ class SqlBuilder {
         if (!this.#dialect) {
             throw new Error(`Unknown SQL dialect "${options.dialect}"`);
         }
+
+        this.#truth = this.#dialect.truth ?? BOOLEANS;
     }
 
     build(node: Ast, scope: string | null): string {
@@ -207,7 +286,7 @@ class SqlBuilder {
                 const searchable = this.#fields.searchable;
 
                 if (searchable.length === 0) {
-                    return 'FALSE';
+                    return this.#truth.never;
                 }
 
                 if (searchable.length === 1) {
@@ -263,7 +342,7 @@ class SqlBuilder {
                 ? likeMatch(this.#dialect, column, placeholder)
                 : this.#dialect.regexp(column, placeholder);
 
-        return `COALESCE(${comparison}, FALSE)`;
+        return this.#truth.known(column, comparison);
     }
 }
 
@@ -279,11 +358,11 @@ class SqlBuilder {
  *
  *     client.query(`SELECT * FROM person WHERE ${text}`, values);
  *
- * A `null` ast produces `TRUE`, matching everything, which is what an empty
- * query parses to.
+ * A `null` ast produces `TRUE`, or `1 = 1`, matching everything, which is what
+ * an empty query parses to.
  *
  * Throws `UnknownFieldError` when a tag names a field the spec does not
- * declare.
+ * declare, and an error for Oracle without `matching: 'like'`.
  */
 export function toSql(
     ast: Ast | null,
@@ -291,7 +370,9 @@ export function toSql(
     options: SqlOptions,
 ): SqlResult {
     if (ast === null) {
-        return { text: 'TRUE', values: [] };
+        const { always } = DIALECTS[options.dialect]?.truth ?? BOOLEANS;
+
+        return { text: always, values: [] };
     }
 
     const builder = new SqlBuilder(fields, options);

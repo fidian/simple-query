@@ -2,7 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { UnknownFieldError, parse, sqliteRegexp, toSql } from '../src/index';
 import { SqlDialect } from '../src/to-sql';
 import { FieldSpec } from '../src/types';
-import { ASCII, BRACED, endOf, LITERAL, startOf, UNICODE } from './separators';
+import {
+    ALL_BRACED,
+    ASCII,
+    BRACED,
+    endOf,
+    LITERAL,
+    startOf,
+    UNICODE,
+    UNISTR,
+} from './separators';
 
 const START = startOf(LITERAL);
 const END = endOf(LITERAL);
@@ -11,6 +20,9 @@ const PG_END = endOf(UNICODE);
 /** With the long s, which every other database finds by itself. */
 const PG_S = '[s\\u017f]';
 const PG_BIG_S = '[S\\u017f]';
+
+const MSSQL_TEXT = `REGEXP_REPLACE(CAST([name] AS NVARCHAR(MAX)), N'[${ALL_BRACED}]', N' ')`;
+const ORACLE_TEXT = `LOWER(' ' || REGEXP_REPLACE(TO_CLOB("name"), TO_CHAR(UNISTR('[${UNISTR}]+')), ' ') || ' ')`;
 
 const ONE: FieldSpec = { searchable: ['name'] };
 const MANY: FieldSpec = {
@@ -24,6 +36,18 @@ describe('toSql', () => {
             text: 'TRUE',
             values: [],
         });
+    });
+
+    it('writes conditions where there are no boolean values', () => {
+        const none = { searchable: [] };
+
+        for (const dialect of ['sqlserver', 'oracle'] as const) {
+            expect(toSql(null, ONE, { dialect }).text).toBe('1 = 1');
+            expect(toSql(parse('NOT a'), none, { dialect, matching: 'like' })).toEqual({
+                text: '(NOT 1 = 0)',
+                values: [],
+            });
+        }
     });
 
     it('matches nothing when there is nothing to search', () => {
@@ -125,7 +149,7 @@ describe('toSql', () => {
     it('rejects an unknown dialect', () => {
         expect(() =>
             toSql(parse('a'), ONE, {
-                dialect: 'oracle' as 'sqlite',
+                dialect: 'access' as 'sqlite',
             }),
         ).toThrow(/Unknown SQL dialect/);
     });
@@ -205,6 +229,48 @@ describe('toSql', () => {
             });
         });
 
+        it('uses REGEXP_LIKE for SQL Server, after replacing separators', () => {
+            expect(
+                toSql(parse('NOT "a-b" *c*d'), ONE, { dialect: 'sqlserver' }),
+            ).toEqual({
+                text:
+                    `((NOT ([name] IS NOT NULL AND REGEXP_LIKE(${MSSQL_TEXT}, @p1, 'i')))` +
+                    ` AND ([name] IS NOT NULL AND REGEXP_LIKE(${MSSQL_TEXT}, @p2, 'i')))`,
+                values: ['(^|[ ])a[ ]+b([ ]|$)', 'c[^ ]*d'],
+            });
+        });
+
+        it('keeps the longest terms short enough for SQL Server', () => {
+            // It accepts 4,000 characters.
+            for (const joint of [' ', '*']) {
+                const term = Array(100).fill('abcdefghi').join(joint);
+                const query = joint === ' ' ? `"${term}"` : `*${term}`;
+                const [pattern] = toSql(parse(query), ONE, {
+                    dialect: 'sqlserver',
+                }).values;
+
+                expect(pattern?.length).toBeLessThan(2000);
+            }
+        });
+
+        it('refuses the regular expressions of Oracle', () => {
+            // They try every combination, so a search could block the server.
+            expect(() =>
+                toSql(parse('a'), ONE, { dialect: 'oracle' }),
+            ).toThrow("The oracle dialect needs matching: 'like'");
+        });
+
+        it('writes nothing but ASCII in the SQL', () => {
+            for (const dialect of ['sqlserver', 'oracle'] as const) {
+                expect(
+                    toSql(parse('日本 “é”'), ONE, { dialect, matching: 'like' }).text,
+                    dialect,
+                ).toMatch(/^[ -~]+$/);
+            }
+
+            expect(MSSQL_TEXT).toMatch(/^[ -~]+$/);
+        });
+
         it('gives CockroachDB and DuckDB the plain form', () => {
             // Their engines do not backtrack and have no lookahead.
             for (const dialect of ['cockroachdb', 'duckdb'] as const) {
@@ -226,6 +292,7 @@ describe('toSql', () => {
                         'cockroachdb',
                         'duckdb',
                         'sqlite',
+                        'sqlserver',
                     ] as const
                 ).map((dialect) => [
                     dialect,
@@ -241,6 +308,7 @@ describe('toSql', () => {
                 cockroachdb: 'ß',
                 duckdb: 'ß',
                 sqlite: '[ßẞ]',
+                sqlserver: 'ß',
             });
         });
 
@@ -259,6 +327,29 @@ describe('toSql', () => {
             ).toContain('`we``ird`');
         });
 
+        it('escapes a closing bracket inside a SQL Server identifier', () => {
+            expect(
+                toSql(parse('a'), { searchable: ['dbo.we[i]rd'] }, {
+                    dialect: 'sqlserver',
+                }).text,
+            ).toContain('CAST([dbo].[we[i]]rd] AS');
+        });
+
+        it('starts numbering where the caller asks, in every dialect', () => {
+            for (const [dialect, placeholder] of [
+                ['sqlserver', '@p5'],
+                ['oracle', ':5'],
+            ] as const) {
+                expect(
+                    toSql(parse('a'), ONE, {
+                        dialect,
+                        matching: 'like',
+                        parameterOffset: 5,
+                    }).text,
+                ).toContain(` LIKE ${placeholder} ESCAPE`);
+            }
+        });
+
         it('sends the same pattern to every dialect, spelled its way', () => {
             const spellings = {
                 postgres: UNICODE,
@@ -268,6 +359,7 @@ describe('toSql', () => {
                 mariadb: BRACED,
                 sqlite: LITERAL,
                 duckdb: LITERAL,
+                sqlserver: ' ',
             } as const;
 
             for (const [dialect, sep] of Object.entries(spellings)) {
@@ -323,6 +415,32 @@ describe('toSql', () => {
                     "COALESCE(LOWER(CONCAT(' ', `name`, ' ')) LIKE ? ESCAPE '!', FALSE)",
                 );
             }
+        });
+
+        it('ignores the collation of a SQL Server column', () => {
+            // An older one sees an emoji as nothing at all, and NVARCHAR(MAX)
+            // because a long text is cut off otherwise.
+            expect(
+                toSql(parse('a'), ONE, {
+                    dialect: 'sqlserver',
+                    matching: 'like',
+                }),
+            ).toEqual({
+                text: "([name] IS NOT NULL AND LOWER((N' ' + CAST([name] AS NVARCHAR(MAX)) + N' ') COLLATE Latin1_General_100_BIN2) LIKE @p1 ESCAPE '!')",
+                values: ['% a%'],
+            });
+        });
+
+        it('replaces the separators in Oracle', () => {
+            expect(
+                toSql(parse('"a_b, c"'), ONE, {
+                    dialect: 'oracle',
+                    matching: 'like',
+                }),
+            ).toEqual({
+                text: `("name" IS NOT NULL AND ${ORACLE_TEXT} LIKE :1 ESCAPE '!')`,
+                values: ['% a!_b c %'],
+            });
         });
 
         it('anchors a word with spaces and opens a prefix', () => {

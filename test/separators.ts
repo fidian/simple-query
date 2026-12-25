@@ -24,5 +24,15 @@ export const BRACED =
     WITH_NUL +
     UNICODE.slice(ASCII.length).replace(/\\u0*(\w+)/g, '\\x{$1}');
 
+/** Every character written as `\x{2014}`, for SQL Server. */
+export const ALL_BRACED =
+    String.raw`\x{0}-\x{26}\x{28}-\x{2f}\x{3a}-\x{40}\x{5b}-\x{5e}\x{60}\x{7b}-\x{7f}` +
+    BRACED.slice(WITH_NUL.length);
+
+/** Every character written as `\2014`, for Oracle, and the tab and space twice. */
+export const UNISTR =
+    String.raw`\0009\0020\0001-\0026\0028-\002f\003a-\0040\005b-\005e\0060\007b-\007f` +
+    UNICODE.slice(ASCII.length).replaceAll('\\u', '\\');
+
 export const startOf = (separators: string) => `(^|[${separators}])`;
 export const endOf = (separators: string) => `([${separators}]|$)`;
