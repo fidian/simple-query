@@ -8,25 +8,58 @@ import { TermNode } from './types.js';
  */
 
 /**
- * What separates words: every ASCII character other than letters, digits, the
- * underscore and the apostrophe. Anything outside ASCII is a word character.
+ * The ASCII characters that separate words: all of them other than letters,
+ * digits, the underscore and the apostrophe.
  *
  * The separators are listed, rather than the word characters, because engines
  * disagree about both `\w` and `\W`. PostgreSQL and MySQL count accented
- * letters as `\w`; JavaScript and MongoDB do not. A list of ASCII
- * characters means the same thing everywhere, and it can be sent to a database
- * that does not store Unicode.
+ * letters as `\w`; JavaScript and MongoDB do not. A list means the same thing
+ * everywhere.
  *
  * The first character is a literal U+0001, because PostgreSQL does not accept
  * U+0000 and engines spell the escapes differently.
  */
-const SEPARATORS = '\x01-&(-/:-@\\[-^`{-\x7f';
+const ASCII_SEPARATORS = '\x01-&(-/:-@\\[-^`{-\x7f';
 
-/** One word character. Understood by JavaScript, PCRE, ICU and POSIX alike. */
-const WORD_CLASS = `[^${SEPARATORS}]`;
+/**
+ * The characters outside ASCII that separate words: special spaces, long
+ * dashes, curly double quotes, the opening single quote and other general
+ * punctuation, and Chinese, Japanese and full-width punctuation. Every other
+ * character outside ASCII is a word character.
+ *
+ * U+2019 is left out because it is also the apostrophe in "don’t", and U+200C
+ * and U+200D because they join the characters of one word or emoji.
+ */
+const OTHER_SEPARATORS =
+    '\u00a0\u00a1\u00ab\u00bb\u00bf\u2000-\u200b\u2010-\u2018\u201a-\u205f' +
+    '\u3000-\u3003\u3008-\u3011\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65';
 
-/** One character that is not a word character. */
-const NON_WORD = `[${SEPARATORS}]`;
+function escapeWith(prefix: string, suffix: string): string {
+    return OTHER_SEPARATORS.replace(
+        /[^-]/g,
+        (character) =>
+            prefix +
+            character.charCodeAt(0).toString(16).padStart(4, '0') +
+            suffix,
+    );
+}
+
+/**
+ * How the separators are written for one engine. The characters are the same
+ * for all engines but Redshift; only their spelling differs. A database or
+ * connection that does not use Unicode fails on a pattern that holds the
+ * characters themselves, even when the search is plain ASCII.
+ */
+export const SEPARATORS = {
+    /** The characters themselves, for engines that always use Unicode. */
+    literal: ASCII_SEPARATORS + OTHER_SEPARATORS,
+    /** `\u2014`, for PostgreSQL. */
+    unicodeEscapes: ASCII_SEPARATORS + escapeWith('\\u', ''),
+    /** `\x{2014}`, for ICU, which MySQL uses, and for PCRE. */
+    bracedEscapes: ASCII_SEPARATORS + escapeWith('\\x{', '}'),
+    /** Without the characters outside ASCII. */
+    ascii: ASCII_SEPARATORS,
+} as const;
 
 /**
  * Word boundaries, written out rather than as `\b`. Two reasons, either of
@@ -43,15 +76,20 @@ const NON_WORD = `[${SEPARATORS}]`;
  * enables Perl-compatible matching behind a flag that costs real performance,
  * so the plain form is the one that works everywhere.
  */
-const WORD_START = `(^|${NON_WORD})`;
-const WORD_END = `(${NON_WORD}|$)`;
+function wordStart(separators: string): string {
+    return `(^|[${separators}])`;
+}
+
+function wordEnd(separators: string): string {
+    return `([${separators}]|$)`;
+}
 
 /**
  * Runs of non-word characters, which separate the words inside a term. U+0000
  * is added so that it never reaches a database: PostgreSQL and MongoDB reject
  * a pattern that contains it.
  */
-const SEPARATOR = new RegExp(`[\\0${SEPARATORS}]+`);
+const SEPARATOR = new RegExp(`[\\0${SEPARATORS.literal}]+`);
 
 /** Characters with meaning in a regular expression. */
 const NEEDS_ESCAPE = /[.*+?^${}()|[\]\\/-]/g;
@@ -70,12 +108,12 @@ function escape(text: string): string {
  *
  * Returns an empty string when the stretch holds no word characters at all.
  */
-function words(text: string): string {
+function words(text: string, separators: string): string {
     return text
         .split(SEPARATOR)
         .filter((word) => word !== '')
         .map((word) => escape(word))
-        .join(`${NON_WORD}+`);
+        .join(`[${separators}]+`);
 }
 
 /**
@@ -97,8 +135,13 @@ function words(text: string): string {
  * A quoted term takes no wildcards: inside quotes a `*` is one more non-word
  * character, so `"A/*h"` looks for the word A followed by the word h.
  */
-export function patternFor(term: TermNode): string {
-    return build(term, (fragments) => fragments.join(`${WORD_CLASS}*`));
+export function patternFor(
+    term: TermNode,
+    separators: string = SEPARATORS.literal,
+): string {
+    return build(term, separators, (fragments) =>
+        fragments.join(`[^${separators}]*`),
+    );
 }
 
 /**
@@ -112,8 +155,12 @@ export function patternFor(term: TermNode): string {
  * the engine nothing to retry. POSIX engines have no lookahead and do not need
  * this.
  */
-export function backtrackingPatternFor(term: TermNode): string {
-    return build(term, (fragments) => {
+export function backtrackingPatternFor(
+    term: TermNode,
+    separators: string = SEPARATORS.literal,
+): string {
+    return build(term, separators, (fragments) => {
+        const wordClass = `[^${separators}]`;
         const last = fragments.length - 1;
         let group = term.openStart ? 0 : 1;
 
@@ -124,12 +171,12 @@ export function backtrackingPatternFor(term: TermNode): string {
                 }
 
                 if (index === last) {
-                    return `${WORD_CLASS}*${fragment}`;
+                    return `${wordClass}*${fragment}`;
                 }
 
                 group += 1;
 
-                return `(?=(${WORD_CLASS}*?${fragment}))\\${group}`;
+                return `(?=(${wordClass}*?${fragment}))\\${group}`;
             })
             .join('');
     });
@@ -137,18 +184,21 @@ export function backtrackingPatternFor(term: TermNode): string {
 
 function build(
     term: TermNode,
+    separators: string,
     join: (fragments: string[]) => string,
 ): string {
     if (term.quoted) {
-        const body = words(term.value);
+        const body = words(term.value, separators);
 
-        return body === '' ? '' : `${WORD_START}${body}${WORD_END}`;
+        return body === ''
+            ? ''
+            : `${wordStart(separators)}${body}${wordEnd(separators)}`;
     }
 
     const body = join(
         term.value
             .split('*')
-            .map((fragment) => words(fragment))
+            .map((fragment) => words(fragment, separators))
             .filter((fragment) => fragment !== ''),
     );
 
@@ -158,8 +208,8 @@ function build(
         return '';
     }
 
-    const start = term.openStart ? '' : WORD_START;
-    const end = term.openEnd ? '' : WORD_END;
+    const start = term.openStart ? '' : wordStart(separators);
+    const end = term.openEnd ? '' : wordEnd(separators);
 
     return `${start}${body}${end}`;
 }

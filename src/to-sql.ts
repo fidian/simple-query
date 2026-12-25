@@ -4,6 +4,7 @@ import {
     LIKE_ESCAPE,
     likePatternFor,
     patternFor,
+    SEPARATORS,
 } from './pattern.js';
 import { resolveField } from './fields.js';
 
@@ -70,7 +71,8 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: (index) => `$${index}`,
         regexp: (column, placeholder) => `${column} ~* ${placeholder}`,
-        pattern: patternFor,
+        // An encoding other than UTF-8 rejects the characters themselves.
+        pattern: (term) => patternFor(term, SEPARATORS.unicodeEscapes),
         pad: (column) => `' ' || ${column} || ' '`,
     },
     redshift: {
@@ -81,7 +83,8 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         placeholder: (index) => `$${index}`,
         regexp: (column, placeholder) =>
             `REGEXP_INSTR(${column}, ${placeholder}, 1, 1, 0, 'i') != 0`,
-        pattern: patternFor,
+        // Only ASCII, because no other spelling has been tried on Redshift.
+        pattern: (term) => patternFor(term, SEPARATORS.ascii),
         pad: (column) => `' ' || ${column} || ' '`,
     },
     mysql: {
@@ -89,7 +92,8 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         placeholder: () => '?',
         regexp: (column, placeholder) =>
             `REGEXP_LIKE(${column}, ${placeholder}, 'i')`,
-        pattern: patternFor,
+        // A connection set to latin1 damages the characters themselves.
+        pattern: (term) => patternFor(term, SEPARATORS.bracedEscapes),
         // MySQL's || is a logical OR unless PIPES_AS_CONCAT is set.
         pad: (column) => `CONCAT(' ', ${column}, ' ')`,
     },

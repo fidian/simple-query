@@ -85,11 +85,16 @@ The rule follows the query text rather than the parse tree, so in
 Apostrophes and underscores are word characters, so "don't" and `snake_case`
 each stay one word and `"don"` does not match "don't".
 
-Every character outside ASCII is a word character too, so `café`, `日本` and
-`😀` search for exactly that. This includes punctuation: “ ”, —, a non-breaking
-space and `、` stay attached to the word beside them, so `hello` does not find
-“hello” in curly quotes. An accent stored as a separate character does not match
-the single accented letter; normalize both sides first when that matters.
+Characters outside ASCII are word characters too, so `café`, `日本` and `😀`
+search for exactly that. The exceptions are punctuation and spaces that text
+from a word processor or a web page often holds: curly double quotes, the
+opening single quote, long dashes, `…`, `•`, `«` and `»`, `¡` and `¿`,
+non-breaking and other special spaces, and Chinese, Japanese and full-width
+punctuation. Those separate words, so `hello` finds “hello” and `blue` finds
+"red—blue". The curly apostrophe ’ stays part of its word, as in "don’t".
+
+An accent stored as a separate character does not match the single accented
+letter; normalize both sides first when that matters.
 
 Everything else is a separator, and a separator inside a term matches *any*
 separator. `CARBONATE-VITAMIN` finds "CARBONATE VITAMIN" and "CARBONATE/VITAMIN"
@@ -218,9 +223,13 @@ COALESCE(LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!', FALSE)
 so a boundary becomes a literal space and `%` spans anything at all. A term
 beside punctuation can therefore differ: `T*n` matches "Thomas TEST Johnson"
 under LIKE, because `%` crosses the spaces, and does not under the regular
-expression, because `[\w_']*` cannot. Across the shared test corpus that one
+expression, because an interior `*` stays inside one word. Across the shared test corpus that one
 query is the only divergence, and the suite asserts the list so a new one cannot
 appear unnoticed.
+
+Only a plain space in the column separates words here. Punctuation does not,
+and neither do the curly quotes, long dashes and special spaces listed above:
+`hello` does not find “hello” with `matching: 'like'`.
 
 Case folding is explicit because the engines disagree: `LIKE` folds case in
 SQLite, does not in PostgreSQL, and asks the collation in MySQL. The escape
@@ -243,8 +252,8 @@ db.function('regexp', sqliteRegexp);
 
 ### Word boundaries are written out, not `\b`
 
-Patterns list the ASCII characters that separate words, as in `(^|[ -&(-/…])`,
-and treat every other character as part of a word. One pattern then serves every
+Patterns list the characters that separate words, as in `(^|[ -&(-/…])`, and
+treat every other character as part of a word. One pattern then serves every
 backend, for three reasons that each rule out `\b` on its own:
 
 - `\b` is defined by the engine's own idea of a word character, which never
@@ -255,8 +264,20 @@ backend, for three reasons that each rule out `\b` on its own:
 - `\w` is not the same set everywhere: PostgreSQL and MySQL include accented
   letters, JavaScript and MongoDB do not, and `\W` varies the same way.
 
-The list is ASCII so that a database that does not store Unicode accepts it. The
-groups capture rather than using `(?:`, since non-capturing groups are a Perl
+Only the spelling of the list differs. A PostgreSQL database with LATIN1
+encoding, or a MySQL connection set to latin1, fails on a pattern that holds
+characters such as “ or —, even when the search is plain ASCII. So the part of
+the list outside ASCII is written as `\u201c` for PostgreSQL and as `\x{201c}`
+for MySQL, and as the characters themselves for JavaScript, MongoDB and SQLite.
+Redshift gets only the ASCII part, because no other form has been tried there;
+“hello” in curly quotes is one word to it.
+
+In PostgreSQL the escapes are Unicode only when the database encoding is UTF8 or
+LATIN1. With another encoding, such as WIN1251, they stand for other characters:
+curly quotes and long dashes then do not separate words, and an accented or
+Cyrillic letter that shares a code with `¡`, `«`, `»` or `¿` does.
+
+The groups capture rather than using `(?:`, since non-capturing groups are a Perl
 extension and Redshift only enables Perl-compatible matching behind a flag that
 costs real performance.
 

@@ -362,11 +362,14 @@ describe('characters outside ASCII are word characters', () => {
         { query: '*本', expected: ['日本 旅行', '日本語'] },
         { query: 'москва', expected: ['Москва'] },
         { query: '😀', expected: ['party 😀 time'] },
-        // Punctuation outside ASCII is glued to the word beside it.
-        { query: 'hello', expected: [] },
-        { query: '“hello”', expected: ['“hello” world'] },
-        { query: 'blue', expected: [] },
-        { query: '大阪', expected: [] },
+        // Punctuation and special spaces outside ASCII separate words.
+        { query: 'hello', expected: ['“hello” world'] },
+        { query: 'blue', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '"red blue"', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: 'red—blue', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '大阪', expected: ['東京！大阪'] },
+        // The curly apostrophe does not.
+        { query: '"don"', expected: [] },
         { query: "don't", expected: ["don't"] },
         { query: 'don’t', expected: ['don’t'] },
     ];

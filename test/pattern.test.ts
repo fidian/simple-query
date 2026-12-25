@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { parse } from '../src/parse';
-import { likePatternFor, patternFor, regexFor } from '../src/pattern';
+import {
+    likePatternFor,
+    patternFor,
+    regexFor,
+    SEPARATORS,
+} from '../src/pattern';
 import { TermNode } from '../src/types';
+import { ASCII, BRACED, endOf, LITERAL, startOf, UNICODE } from './separators';
 
 /** Spelled out once so the expectations below stay readable. */
-const SEP = '\x01-&(-/:-@\\[-^`{-\x7f';
-const START = `(^|[${SEP}])`;
-const END = `([${SEP}]|$)`;
-const GAP = `[${SEP}]+`;
-const ANY = `[^${SEP}]*`;
+const START = startOf(LITERAL);
+const END = endOf(LITERAL);
+const GAP = `[${LITERAL}]+`;
+const ANY = `[^${LITERAL}]*`;
 
 function term(
     value: string,
@@ -87,9 +92,39 @@ describe('patternFor', () => {
         });
     });
 
-    it('sends only ASCII for an ASCII term', () => {
-        // Otherwise a LATIN1 PostgreSQL database rejects every query.
-        expect(patternFor(last('T*T'))).toMatch(/^[\x01-\x7f]+$/);
+    it('spells the same separators the way each engine reads them', () => {
+        expect(SEPARATORS).toEqual({
+            literal: LITERAL,
+            unicodeEscapes: UNICODE,
+            bracedEscapes: BRACED,
+            ascii: ASCII,
+        });
+        expect(patternFor(last('T*T'), SEPARATORS.bracedEscapes)).toBe(
+            `${startOf(BRACED)}T[^${BRACED}]*T`,
+        );
+    });
+
+    it('separates words at punctuation and spaces outside ASCII', () => {
+        for (const character of [
+            ...'\u00a0\u2003\u200b\u202f\u3000', // spaces
+            ...'“”„‘–—…•«»¡¿',
+            ...'、。「」【】！？（），：',
+        ]) {
+            expect(
+                regexFor(quoted('a b')).test(`x${character}a${character}b`),
+                `U+${character.charCodeAt(0).toString(16)}`,
+            ).toBe(true);
+        }
+    });
+
+    it('keeps other characters outside ASCII in the word', () => {
+        // U+200D joins the parts of an emoji, and U+FF21 is a letter.
+        for (const character of '’éя本\u200c\u200d\uff21\u0301') {
+            expect(
+                regexFor(quoted('a')).test(`a${character}`),
+                `U+${character.charCodeAt(0).toString(16)}`,
+            ).toBe(false);
+        }
     });
 
     it('never sends U+0000, which PostgreSQL and MongoDB reject', () => {

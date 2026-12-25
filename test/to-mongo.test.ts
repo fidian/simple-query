@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { UnknownFieldError, parse, toMongo } from '../src/index';
 import { FieldSpec } from '../src/types';
+import { endOf, LITERAL, startOf } from './separators';
 
-const SEP = '\x01-&(-/:-@\\[-^`{-\x7f';
-const START = `(^|[${SEP}])`;
-const END = `([${SEP}]|$)`;
+const START = startOf(LITERAL);
+const END = endOf(LITERAL);
 
 const ONE: FieldSpec = { searchable: ['name'] };
 const MANY: FieldSpec = {

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { UnknownFieldError, parse, sqliteRegexp, toSql } from '../src/index';
+import { SqlDialect } from '../src/to-sql';
 import { FieldSpec } from '../src/types';
+import { ASCII, BRACED, endOf, LITERAL, startOf, UNICODE } from './separators';
 
-const SEP = '\x01-&(-/:-@\\[-^`{-\x7f';
-const START = `(^|[${SEP}])`;
-const END = `([${SEP}]|$)`;
+const START = startOf(LITERAL);
+const END = endOf(LITERAL);
+const PG_START = startOf(UNICODE);
+const PG_END = endOf(UNICODE);
 
 const ONE: FieldSpec = { searchable: ['name'] };
 const MANY: FieldSpec = {
@@ -36,10 +39,10 @@ describe('toSql', () => {
         expect(result.text).not.toContain('person');
         expect(result.text).not.toContain('--');
         expect(result.values).toEqual([
-            `${START}x${END}`,
-            `${START}DROP${END}`,
-            `${START}TABLE${END}`,
-            `${START}person${END}`,
+            `${PG_START}x${PG_END}`,
+            `${PG_START}DROP${PG_END}`,
+            `${PG_START}TABLE${PG_END}`,
+            `${PG_START}person${PG_END}`,
         ]);
     });
 
@@ -56,14 +59,14 @@ describe('toSql', () => {
         expect(result.text).toBe(
             '(COALESCE("name" ~* $1, FALSE) OR COALESCE("code" ~* $2, FALSE))',
         );
-        expect(result.values).toEqual([`${START}TES`, `${START}TES`]);
+        expect(result.values).toEqual([`${PG_START}TES`, `${PG_START}TES`]);
     });
 
     it('narrows a tagged term to one column', () => {
         expect(toSql(parse('name:TES'), MANY, { dialect: 'postgres' })).toEqual(
             {
                 text: 'COALESCE("name" ~* $1, FALSE)',
-                values: [`${START}TES`],
+                values: [`${PG_START}TES`],
             },
         );
     });
@@ -93,7 +96,7 @@ describe('toSql', () => {
         expect(result.text).toBe(
             '(COALESCE("name" ~* $5, FALSE) AND COALESCE("name" ~* $6, FALSE))',
         );
-        expect(result.values).toEqual([`${START}a${END}`, `${START}b`]);
+        expect(result.values).toEqual([`${PG_START}a${PG_END}`, `${PG_START}b`]);
     });
 
     it('escapes a quote inside an identifier', () => {
@@ -140,7 +143,7 @@ describe('toSql', () => {
             const result = toSql(parse('a b'), ONE, { dialect: 'postgres' });
 
             expect(result.text).toContain('~*');
-            expect(result.values).toEqual([`${START}a${END}`, `${START}b`]);
+            expect(result.values).toEqual([`${PG_START}a${PG_END}`, `${PG_START}b`]);
         });
 
         it('uses REGEXP_INSTR for Redshift, with PostgreSQL placeholders', () => {
@@ -148,14 +151,14 @@ describe('toSql', () => {
             // placeholders match even though the comparison does not.
             expect(toSql(parse('a'), ONE, { dialect: 'redshift' })).toEqual({
                 text: "COALESCE(REGEXP_INSTR(\"name\", $1, 1, 1, 0, 'i') != 0, FALSE)",
-                values: [`${START}a`],
+                values: [`${startOf(ASCII)}a`],
             });
         });
 
         it('uses REGEXP_LIKE for MySQL', () => {
             expect(toSql(parse('a'), ONE, { dialect: 'mysql' })).toEqual({
                 text: "COALESCE(REGEXP_LIKE(`name`, ?, 'i'), FALSE)",
-                values: [`${START}a`],
+                values: [`${startOf(BRACED)}a`],
             });
         });
 
@@ -174,14 +177,35 @@ describe('toSql', () => {
             ).toContain('`we``ird`');
         });
 
-        it('sends the same pattern to every dialect', () => {
-            const dialects = ['postgres', 'redshift', 'mysql', 'sqlite'] as const;
-            const values = dialects.map(
-                (dialect) => toSql(parse('a-b c'), ONE, { dialect }).values,
-            );
+        it('sends the same pattern to every dialect, spelled its way', () => {
+            const spellings = {
+                postgres: UNICODE,
+                redshift: ASCII,
+                mysql: BRACED,
+                sqlite: LITERAL,
+            } as const;
 
-            for (const value of values) {
-                expect(value).toEqual(values[0]);
+            for (const [dialect, sep] of Object.entries(spellings)) {
+                expect(
+                    toSql(parse('a-b c'), ONE, {
+                        dialect: dialect as SqlDialect,
+                    }).values,
+                    dialect,
+                ).toEqual([
+                    `${startOf(sep)}a[${sep}]+b${endOf(sep)}`,
+                    `${startOf(sep)}c`,
+                ]);
+            }
+        });
+
+        it('sends only ASCII where the database may not use Unicode', () => {
+            // A PostgreSQL database with LATIN1 encoding rejects a pattern
+            // that holds a curly quote, even when the search is plain ASCII.
+            for (const dialect of ['postgres', 'redshift', 'mysql'] as const) {
+                expect(
+                    toSql(parse('a-b c*d'), ONE, { dialect }).values.join(''),
+                    dialect,
+                ).toMatch(/^[\x01-\x7f]+$/);
             }
         });
     });
@@ -255,9 +279,9 @@ describe('toSql', () => {
             });
 
             expect(result.values).toEqual([
-                `${START}one${END}`,
-                `${START}two${END}`,
-                `${START}three`,
+                `${PG_START}one${PG_END}`,
+                `${PG_START}two${PG_END}`,
+                `${PG_START}three`,
             ]);
             expect(result.text.indexOf('$1')).toBeLessThan(
                 result.text.indexOf('$2'),
