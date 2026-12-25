@@ -29,18 +29,25 @@ export interface PredicateOptions<T> {
 
 type Matcher = (record: Record<string, unknown>) => boolean;
 
+/** Where a walk has been: for each place in the path, the values seen there. */
+type Visited = Map<number, Set<unknown>>;
+
 /**
  * Whether any value at the end of a dotted path passes the test. Walks the path
  * the way MongoDB does, so `hours.worked` means the same thing to both
  * backends: in a list, the next key is looked up in each object the list holds,
  * and a number also picks one entry. A list inside a list is not searched, not
  * even when a number picks it.
+ *
+ * A number leads to the same object in two ways, so on nested lists the work
+ * would double at every step without a record of what has been visited.
  */
 function someAt(
     value: unknown,
     keys: readonly string[],
     index: number,
     test: (value: unknown) => boolean,
+    visited?: Visited,
 ): boolean {
     const key = keys[index];
 
@@ -52,18 +59,35 @@ function someAt(
         return false;
     }
 
-    if (Array.isArray(value)) {
-        const picked = /^(0|[1-9]\d*)$/.test(key)
-            ? value[Number(key)]
-            : undefined;
-        const isInnerList = Array.isArray(picked) && index === keys.length - 1;
+    if (visited) {
+        const seen = visited.get(index) ?? new Set();
 
-        return (
-            (!isInnerList && someAt(picked, keys, index + 1, test)) ||
-            value.some(
-                (entry) =>
-                    !Array.isArray(entry) && someAt(entry, keys, index, test),
-            )
+        if (seen.has(value)) {
+            return false;
+        }
+
+        visited.set(index, seen.add(value));
+    }
+
+    if (Array.isArray(value)) {
+        let next = visited;
+
+        if (/^(0|[1-9]\d*)$/.test(key)) {
+            const picked: unknown = value[Number(key)];
+            const isInnerList =
+                Array.isArray(picked) && index === keys.length - 1;
+
+            next ??= new Map();
+
+            if (!isInnerList && someAt(picked, keys, index + 1, test, next)) {
+                return true;
+            }
+        }
+
+        return value.some(
+            (entry) =>
+                !Array.isArray(entry) &&
+                someAt(entry, keys, index, test, next),
         );
     }
 
@@ -72,6 +96,7 @@ function someAt(
         keys,
         index + 1,
         test,
+        visited,
     );
 }
 

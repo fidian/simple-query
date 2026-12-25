@@ -156,6 +156,80 @@ describe('several wildcards in one word', () => {
     }, 60000);
 });
 
+describe('long terms', () => {
+    it('are a ParseError past the limits', () => {
+        const words = 'ab '.repeat(1000);
+
+        expect(() => parse(`"${words}"`)).not.toThrow();
+        expect(() => parse(`"${words} ab"`)).toThrow(ParseError);
+        expect(() => parse('s'.repeat(8000))).not.toThrow();
+        expect(() => parse('s'.repeat(8001))).toThrow(ParseError);
+        expect(() => parse('a*'.repeat(100))).not.toThrow();
+        expect(() => parse('x a' + '*a'.repeat(101))).toThrow(ParseError);
+    });
+
+    it('stay below the 32764 bytes that MongoDB accepts', () => {
+        for (const query of [
+            `"${'日日日日日日日 '.repeat(1000)}"`,
+            '日'.repeat(8000),
+            'a*'.repeat(100),
+        ]) {
+            const { name } = toMongo(parse(query), FIELDS) as {
+                name: { $regex: string };
+            };
+
+            expect(Buffer.byteLength(name.$regex)).toBeLessThan(32764);
+        }
+    });
+
+    it('name the separators only once in a long phrase for PCRE', () => {
+        const long = parse(`"${'ab '.repeat(500)}"`);
+
+        for (const pattern of [
+            (toMongo(long, FIELDS) as { name: { $regex: string } }).name.$regex,
+            toSql(long, FIELDS, { dialect: 'mariadb' }).values[0] as string,
+        ]) {
+            expect(pattern).toContain('ab(?&s)+ab(?&s)+ab');
+            expect(pattern).toMatch(/\(\?\(DEFINE\)\(\?<s>\[.*\]\)\)$/s);
+        }
+
+        // JavaScript does not understand that form.
+        expect(
+            toSql(long, FIELDS, { dialect: 'sqlite' }).values[0],
+        ).not.toContain('DEFINE');
+    });
+});
+
+it('reads a long word once, however many wildcards follow an open start', () => {
+    const start = performance.now();
+
+    for (const query of ['*a*x', '*a*a*a*x', '*a*a-a*x']) {
+        const matches = toPredicate(parse(query), { fields: FIELDS });
+
+        expect(matches({ name: 'a'.repeat(300000) })).toBe(false);
+        expect(matches({ name: `${'a'.repeat(3000)}-aaax` })).toBe(true);
+    }
+
+    expect(performance.now() - start).toBeLessThan(1000);
+});
+
+it('walks nested lists without doubling the work at every step', () => {
+    let row: unknown = 'x';
+
+    for (let depth = 0; depth < 40; depth += 1) {
+        row = [{ 0: row }];
+    }
+
+    const path = (steps: number) => `a${'.0'.repeat(steps)}`;
+    const start = performance.now();
+
+    expect(toPredicate(parse(`${path(80)}:y`))({ a: row })).toBe(false);
+    expect(toPredicate(parse(`${path(80)}:x`))({ a: row })).toBe(true);
+    // Each list may also be entered by looking into its objects.
+    expect(toPredicate(parse(`${path(40)}:x`))({ a: row })).toBe(true);
+    expect(performance.now() - start).toBeLessThan(1000);
+});
+
 it('reports a quoted string that ends in a backslash', () => {
     expect(() => tokenize('"abc\\')).toThrow(ParseError);
 });

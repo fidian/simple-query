@@ -9,6 +9,7 @@ import {
     POSTGRES,
     REDSHIFT,
     regexFor,
+    SCRIPT,
 } from '../src/pattern';
 import { TermNode } from '../src/types';
 import { ASCII, BRACED, endOf, LITERAL, startOf, UNICODE } from './separators';
@@ -109,9 +110,9 @@ describe('patternFor', () => {
 
     it('separates words at punctuation and spaces outside ASCII', () => {
         for (const character of [
-            ...'\u00a0\u2003\u200b\u202f\u3000', // spaces
+            ...'\0\u0085\u00a0\u2003\u200b\u202f\u3000', // spaces
             ...'“”„‘–—…•«»¡¿',
-            ...'、。「」【】！？（），：',
+            ...'、。・「」【】〔〕！？（），：',
         ]) {
             expect(
                 regexFor(quoted('a b')).test(`x${character}a${character}b`),
@@ -198,27 +199,30 @@ describe('the search text, spelled for one engine', () => {
     const cases: [string, string, string, string][] = [
         // text, PostgreSQL, MySQL, MariaDB
         ["TEXT_1'", "TEXT_1'", "TEXT_1'", "TEXT_1'"],
-        ['café', 'caf[é\\u00c9]', 'caf\\x{e9}', 'caf\\x{e9}'],
+        ['café', 'caf[é\\u00c9]', 'ca[f][\\x{e9}\\x{c9}]', 'caf\\x{e9}'],
         ['日', '日', '\\x{65e5}', '\\x{65e5}'],
         // The two lower case forms of the Greek sigma, in all directions.
-        ['σ', '[σ\\u03a3\\u03c2]', '\\x{3c3}', '\\x{3c3}'],
-        ['ς', '[ς\\u03a3\\u03c3]', '\\x{3c2}', '\\x{3c2}'],
-        ['Σ', '[Σ\\u03c3\\u03c2]', '\\x{3a3}', '\\x{3a3}'],
-        ['μ', '[μ\\u039c\\u00b5]', '\\x{3bc}', '\\x{3bc}'],
+        ['σ', '[σ\\u03a3\\u03c2]', '[\\x{3c3}\\x{3a3}\\x{3c2}]', '\\x{3c3}'],
+        ['ς', '[ς\\u03a3\\u03c3]', '[\\x{3c2}\\x{3a3}\\x{3c3}]', '\\x{3c2}'],
+        ['Σ', '[Σ\\u03c3\\u03c2]', '[\\x{3a3}\\x{3c3}\\x{3c2}]', '\\x{3a3}'],
+        ['μ', '[μ\\u039c\\u00b5]', '[\\x{3bc}\\x{39c}\\x{b5}]', '\\x{3bc}'],
         // PostgreSQL alone would let these match I, i and k.
         ['ı', '(?![Ii])ı', '\\x{131}', '\\x{131}'],
-        ['İ', '(?![iI])İ', '\\x{130}', '\\x{130}'],
+        ['İ', '(?![iI])İ', '(?-i:\\x{130})', '\\x{130}'],
         // The Kelvin sign and the long s, which the others match by themselves.
-        ['\u212a', '[\u212akK]', '\\x{212a}', '\\x{212a}'],
+        ['\u212a', '[\u212akK]', '[\\x{212a}kK]', '\\x{212a}'],
         ['k', '[k\\u212a]', 'k', 'k'],
         ['Sun', '[S\\u017f]un', 'Sun', 'Sun'],
-        ['𐐨', '[\\U00010428\\U00010400]', '\\x{10428}', '\\x{10428}'],
+        ['𐐨', '[\\U00010428\\U00010400]', '[\\x{10428}\\x{10400}]', '\\x{10428}'],
         // MySQL alone would let these match each other, and ﬃ.
         ['ss', '[s\\u017f][s\\u017f]', '[s]s', 'ss'],
-        ['ß', '[ß\\u1e9e]', '[\\x{df}]', '\\x{df}'],
+        ['ß', '[ß\\u1e9e]', '[\\x{df}\\x{1e9e}]', '\\x{df}'],
         ['OFFICE', 'OFFICE', 'O[F][F]ICE', 'OFFICE'],
+        ['flat', 'flat', '[f]lat', 'flat'],
+        ['cost', 'co[s\\u017f]t', 'co[s]t', 'cost'],
+        ['ﬃ', 'ﬃ', '(?-i:\\x{fb03})', '\\x{fb03}'],
         // Not every PostgreSQL encoding has these, but phones type them.
-        ['don’t', 'don\\u2019t', 'don\\x{2019}t', 'don\\x{2019}t'],
+        ['don’t', 'don\\u2019t', 'do[n]\\x{2019}t', 'don\\x{2019}t'],
         ['😀', '\\U0001f600', '\\x{1f600}', '\\x{1f600}'],
     ];
 
@@ -234,47 +238,47 @@ describe('the search text, spelled for one engine', () => {
     }
 
     it('gives PostgreSQL and JavaScript the forms of the iu flags', () => {
-        // JavaScript understands the spelling for PostgreSQL, apart from the
-        // form of the characters above U+FFFF, and without the `i` flag only
-        // the listed forms match.
-        for (let code = 0x80; code < 0x10500; code += 1) {
-            if (code === 0x2d00) {
-                code = 0x10400; // on to the Deseret letters
-            }
+        // Every character that has two cases, and every one it may equal.
+        const all = Array.from({ length: 0x1f000 }, (_, index) =>
+            index >= 0xd800 && index < 0xe000
+                ? ''
+                : String.fromCodePoint(index),
+        ).filter(
+            (character) =>
+                /[^\0-\x40]/.test(character) &&
+                (character.toLowerCase() !== character ||
+                    character.toUpperCase() !== character),
+        );
+        const text = all.join('');
 
-            const character = String.fromCodePoint(code);
+        expect(all.length).toBeGreaterThan(2800);
 
-            if (regexFor(quoted('a')).test(`a${character}`)) {
-                continue; // a separator
-            }
-
+        for (const character of all) {
             const whole = {
                 ...word(character),
                 openStart: true,
                 openEnd: true,
             };
-            const spelled = new RegExp(
-                `^${patternFor(whole, POSTGRES).replace(/\\U0*(\w{5})/g, '\\u{$1}')}$`,
-                'u',
+            const wanted = text.match(new RegExp(character, 'giu'));
+            // JavaScript understands the spelling for PostgreSQL, apart from
+            // the form of the characters above U+FFFF. The operator adds the
+            // other case of an ASCII letter.
+            const spelled = patternFor(whole, POSTGRES).replace(
+                /\\U0*(\w{5})/g,
+                '\\u{$1}',
             );
-            const plain = new RegExp(`^${character}$`, 'iu');
+            const ascii = character < '\x80' ? 'i' : '';
 
-            for (const form of [
-                character,
-                ...character.toLowerCase(),
-                ...character.toUpperCase(),
-                ...character.toUpperCase().toLowerCase(),
-            ]) {
-                expect(spelled.test(form), `${character} on ${form}`).toBe(
-                    plain.test(form),
-                );
-                expect(
-                    new RegExp(`^(${regexFor(whole).source})$`, 'i').test(form),
-                    `JavaScript: ${character} on ${form}`,
-                ).toBe(plain.test(form));
-            }
+            expect(
+                text.match(new RegExp(spelled, `gu${ascii}`)),
+                `PostgreSQL: ${character}`,
+            ).toEqual(wanted);
+            expect(
+                text.match(new RegExp(regexFor(whole).source, 'gi')),
+                `JavaScript: ${character}`,
+            ).toEqual(wanted);
         }
-    });
+    }, 60000);
 });
 
 describe('regexFor', () => {
@@ -305,9 +309,17 @@ describe('regexFor', () => {
         expect(regexFor(quoted('kapı')).test('KAPI')).toBe(false);
     });
 
-    it('copes with half of a surrogate pair', () => {
-        expect(regexFor(last('\ud83d')).test('a \ud83d')).toBe(true);
-        expect(regexFor(last('a*b')).test('a\ude00b')).toBe(true);
+    it('reads half of a surrogate pair as U+FFFD, as databases store it', () => {
+        for (const half of ['\ud83d', '\ude00']) {
+            for (const engine of [PLAIN, SCRIPT]) {
+                expect(patternFor(openLast(`a${half}b`), engine)).toBe(
+                    'a\ufffdb',
+                );
+            }
+
+            expect(patternFor(openLast(half), MARIADB)).toBe('\\x{fffd}');
+            expect(likePatternFor(openLast(half))).toBe('%\ufffd%');
+        }
     });
 
     it('does not carry lastIndex between calls', () => {

@@ -1,5 +1,6 @@
 import { Ast, TermNode } from './types.js';
 import { ParseError } from './errors.js';
+import { isTooLong } from './pattern.js';
 import { Token, tokenize } from './tokenize.js';
 
 /**
@@ -206,6 +207,14 @@ class Parser {
         }
 
         if (token.kind === 'term') {
+            if (isTooLong(token.value)) {
+                throw new ParseError(
+                    'Search term is too long',
+                    this.#query,
+                    token.position,
+                );
+            }
+
             if (token.quoted) {
                 return {
                     type: 'term',

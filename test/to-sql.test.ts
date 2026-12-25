@@ -205,6 +205,45 @@ describe('toSql', () => {
             });
         });
 
+        it('gives CockroachDB and DuckDB the plain form', () => {
+            // Their engines do not backtrack and have no lookahead.
+            for (const dialect of ['cockroachdb', 'duckdb'] as const) {
+                expect(
+                    toSql(parse('a*b*c'), ONE, { dialect }).values,
+                    dialect,
+                ).toEqual([`${START}a[^${LITERAL}]*b[^${LITERAL}]*c`]);
+            }
+        });
+
+        it('writes the search text the way each database needs it', () => {
+            const spelled = Object.fromEntries(
+                (
+                    [
+                        'postgres',
+                        'redshift',
+                        'mysql',
+                        'mariadb',
+                        'cockroachdb',
+                        'duckdb',
+                        'sqlite',
+                    ] as const
+                ).map((dialect) => [
+                    dialect,
+                    toSql(parse('*ß*'), ONE, { dialect }).values[0],
+                ]),
+            );
+
+            expect(spelled).toEqual({
+                postgres: '[ß\\u1e9e]',
+                redshift: 'ß',
+                mysql: '[\\x{df}\\x{1e9e}]',
+                mariadb: '(?i)\\x{df}',
+                cockroachdb: 'ß',
+                duckdb: 'ß',
+                sqlite: '[ßẞ]',
+            });
+        });
+
         it('uses the REGEXP operator for SQLite', () => {
             expect(toSql(parse('a'), ONE, { dialect: 'sqlite' })).toEqual({
                 text: 'COALESCE("name" REGEXP ?, FALSE)',
