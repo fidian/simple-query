@@ -1,5 +1,5 @@
 import { AndNode, Ast, FieldSpec, MongoFilter, OrNode } from './types.js';
-import { pcrePatternFor } from './pattern.js';
+import { backtrackingPatternFor } from './pattern.js';
 import { resolveField } from './fields.js';
 
 /**
@@ -43,7 +43,7 @@ function compile(
 ): MongoFilter {
     switch (node.type) {
         case 'term': {
-            const pattern = pcrePatternFor(node);
+            const pattern = backtrackingPatternFor(node);
 
             if (scope !== null) {
                 return match(scope, pattern);

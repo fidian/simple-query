@@ -157,47 +157,82 @@ describe('several wildcards in one word', () => {
 });
 
 describe('long terms', () => {
-    it('are a ParseError past the limits', () => {
-        const words = 'ab '.repeat(1000);
+    const letters = 's'.repeat(1000);
+    const words = Array.from({ length: 100 }, () => 'ab');
 
-        expect(() => parse(`"${words}"`)).not.toThrow();
-        expect(() => parse(`"${words} ab"`)).toThrow(ParseError);
-        expect(() => parse('s'.repeat(8000))).not.toThrow();
-        expect(() => parse('s'.repeat(8001))).toThrow(ParseError);
-        expect(() => parse('a*'.repeat(100))).not.toThrow();
-        expect(() => parse('x a' + '*a'.repeat(101))).toThrow(ParseError);
+    it('are accepted up to the limits', () => {
+        for (const query of [
+            letters,
+            `"${letters}"`,
+            words.join(' ').replace(/.*/, '"$&"'),
+            words.join('-'),
+            words.join('*'),
+            '*'.repeat(1000),
+        ]) {
+            expect(() => parse(query)).not.toThrow();
+        }
     });
 
-    it('stay below the 32764 bytes that MongoDB accepts', () => {
-        for (const query of [
-            `"${'日日日日日日日 '.repeat(1000)}"`,
-            '日'.repeat(8000),
-            'a*'.repeat(100),
+    it('are a ParseError past them, at the position of the term', () => {
+        for (const term of [
+            `${letters}s`,
+            `"${letters}s"`,
+            `"${words.join(' ')} ab"`,
+            `${words.join('-')}-ab`,
+            `${words.join('*')}*ab`,
         ]) {
+            for (const query of [`x name:${term} y`, `x name:(${term})`]) {
+                let error: unknown;
+
+                try {
+                    parse(query);
+                } catch (caught) {
+                    error = caught;
+                }
+
+                expect(error).toBeInstanceOf(ParseError);
+                expect((error as ParseError).message).toContain('too long');
+                expect((error as ParseError).position).toBe(
+                    query.indexOf(term),
+                );
+            }
+        }
+    });
+
+    it('can be rendered and parsed again right at the limit', () => {
+        for (const query of [letters, `*${letters}*`, words.join('*')]) {
+            const ast = parse(query);
+
+            expect(parse(toString(ast))).toEqual(ast);
+        }
+    });
+
+    it('stay well below the 32764 bytes that MongoDB accepts', () => {
+        for (const joint of [' ', '*']) {
+            const text = Array.from({ length: 100 }, () => '日本語日本語日本語');
+            const query = joint === ' ' ? `"${text.join(' ')}"` : text.join('*');
             const { name } = toMongo(parse(query), FIELDS) as {
                 name: { $regex: string };
             };
 
-            expect(Buffer.byteLength(name.$regex)).toBeLessThan(32764);
+            expect(Buffer.byteLength(name.$regex)).toBeLessThan(25000);
+            // Readers of MongoDB filters in JavaScript need to understand it.
+            expect(() => new RegExp(name.$regex)).not.toThrow();
         }
     });
+});
 
-    it('name the separators only once in a long phrase for PCRE', () => {
-        const long = parse(`"${'ab '.repeat(500)}"`);
+it('limits the parts of a tag', () => {
+    const tag = (parts: number) => Array(parts).fill('a').join('.');
 
-        for (const pattern of [
-            (toMongo(long, FIELDS) as { name: { $regex: string } }).name.$regex,
-            toSql(long, FIELDS, { dialect: 'mariadb' }).values[0] as string,
-        ]) {
-            expect(pattern).toContain('ab(?&s)+ab(?&s)+ab');
-            expect(pattern).toMatch(/\(\?\(DEFINE\)\(\?<s>\[.*\]\)\)$/s);
-        }
+    expect(() => parse(`${tag(100)}:x`)).not.toThrow();
+    expect(() => parse(`x ${tag(101)}:x`)).toThrow('too many parts');
 
-        // JavaScript does not understand that form.
-        expect(
-            toSql(long, FIELDS, { dialect: 'sqlite' }).values[0],
-        ).not.toContain('DEFINE');
-    });
+    try {
+        parse(`x ${tag(101)}:x`);
+    } catch (error) {
+        expect((error as ParseError).position).toBe(2);
+    }
 });
 
 it('reads a long word once, however many wildcards follow an open start', () => {
@@ -214,20 +249,31 @@ it('reads a long word once, however many wildcards follow an open start', () => 
 });
 
 it('walks nested lists without doubling the work at every step', () => {
+    let reads = 0;
     let row: unknown = 'x';
 
-    for (let depth = 0; depth < 40; depth += 1) {
-        row = [{ 0: row }];
+    // Without a record of what was visited, this takes 2 ** 20 reads.
+    for (let depth = 0; depth < 20; depth += 1) {
+        const inner = row;
+
+        row = [
+            {
+                get 0() {
+                    reads += 1;
+
+                    return inner;
+                },
+            },
+        ];
     }
 
     const path = (steps: number) => `a${'.0'.repeat(steps)}`;
-    const start = performance.now();
 
-    expect(toPredicate(parse(`${path(80)}:y`))({ a: row })).toBe(false);
-    expect(toPredicate(parse(`${path(80)}:x`))({ a: row })).toBe(true);
-    // Each list may also be entered by looking into its objects.
+    expect(toPredicate(parse(`${path(30)}:y`))({ a: row })).toBe(false);
+    expect(reads).toBeLessThan(1000);
+    // Each step may pick the entry first or look into the objects of the list.
     expect(toPredicate(parse(`${path(40)}:x`))({ a: row })).toBe(true);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(toPredicate(parse(`${path(20)}:x`))({ a: row })).toBe(true);
 });
 
 it('reports a quoted string that ends in a backslash', () => {

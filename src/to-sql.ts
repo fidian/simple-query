@@ -6,7 +6,6 @@ import {
     MARIADB,
     MYSQL,
     patternFor,
-    pcrePatternFor,
     POSTGRES,
     REDSHIFT,
     SCRIPT,
@@ -124,7 +123,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         // `(?i)` the collation of the column would decide. It uses PCRE, so it
         // backtracks.
         pattern: (term) => {
-            const pattern = pcrePatternFor(term, MARIADB);
+            const pattern = backtrackingPatternFor(term, MARIADB);
 
             return pattern === '' ? '' : `(?i)${pattern}`;
         },

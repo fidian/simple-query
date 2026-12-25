@@ -12,6 +12,12 @@ import { Token, tokenize } from './tokenize.js';
 const MAX_DEPTH = 500;
 
 /**
+ * How many parts a tag such as `hours.worked` may have. MongoDB nests documents
+ * no deeper, and looking up each part takes a walk through the row.
+ */
+const MAX_TAG_PARTS = 100;
+
+/**
  * Recursive descent with the usual precedence: NOT binds tighter than AND,
  * which binds tighter than OR. Adjacent operands are an implicit AND, so
  * `a b` and `a AND b` are the same query.
@@ -86,6 +92,16 @@ class Parser {
         if (depth > MAX_DEPTH) {
             throw new ParseError(
                 'Query is too long or too deeply nested',
+                this.#query,
+                token.position,
+            );
+        }
+    }
+
+    #checkLength(term: string, token: Token): void {
+        if (isTooLong(term)) {
+            throw new ParseError(
+                'Search term is too long',
                 this.#query,
                 token.position,
             );
@@ -182,6 +198,14 @@ class Parser {
         if (token && token.kind === 'tag') {
             this.#next();
 
+            if (token.name.split('.').length > MAX_TAG_PARTS) {
+                throw new ParseError(
+                    'Tag name has too many parts',
+                    this.#query,
+                    token.position,
+                );
+            }
+
             return this.#node(
                 {
                     type: 'scope',
@@ -207,15 +231,10 @@ class Parser {
         }
 
         if (token.kind === 'term') {
-            if (isTooLong(token.value)) {
-                throw new ParseError(
-                    'Search term is too long',
-                    this.#query,
-                    token.position,
-                );
-            }
-
             if (token.quoted) {
+                this.#checkLength(token.value, token);
+
+
                 return {
                     type: 'term',
                     value: token.value,
@@ -239,6 +258,10 @@ class Parser {
                 value = value.slice(0, -1);
                 openEnd = true;
             }
+
+            // Without the outer wildcards, so that what toString adds to the
+            // last word cannot take it over the limit.
+            this.#checkLength(value, token);
 
             return { type: 'term', value, quoted: false, openStart, openEnd };
         }

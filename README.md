@@ -144,10 +144,12 @@ Throws `ParseError` with a `position` pointing into the original string.
 
 Queries that nest more than 500 levels are rejected the same way. Every group,
 tag, `NOT` and joined word counts as a level, so this also limits a query to
-about 500 words. One term or quoted phrase may have at most 8,000 characters,
-1,000 words and 100 wildcards; every database tested accepts that much. Limit
-the length of untrusted queries further if that is still more work than you want
-to give your database.
+about 500 words. One term or quoted phrase may have at most 1,000 characters and
+100 words; the parts between interior wildcards count as words. The pattern then
+fits in MongoDB and in every SQL database here except Redshift, which was not
+tested, whatever the characters. A tag may have at most 100 parts. Limit the
+length of untrusted queries further if that is still more work than you want to
+give your database.
 
 #### Adding a condition to somebody's query
 
@@ -346,7 +348,8 @@ In the normal matching mode, `toSql` and `toMongo` return the same rows as
 | letters that Unicode gave a second case recently, such as `Ᲊ`, and the pairs `ΐ`/`ΐ`, `ΰ`/`ΰ` and `ﬅ`/`ﬆ` | MongoDB, MariaDB, CockroachDB, DuckDB | finds only the case that was typed, until the database updates its Unicode tables |
 | a character that the database encoding does not have, such as `日` in LATIN1 | PostgreSQL | reports an error |
 | anything, in a column with a nondeterministic collation | PostgreSQL | reports an error; PostgreSQL 18 accepts `matching: 'like'` |
-| an interior wildcard after a leading one, such as `*a*b`, on a word of about a million characters | MySQL | reports a timeout |
+| several wildcards, such as `*b*x`, on one word of more than 100,000 letters (MongoDB) or 5 million (MariaDB) | MongoDB, MariaDB | can miss the row without an error, so `NOT` returns it |
+| the same, or a phrase, on a word or a run of spaces of about a million characters | MySQL | reports a timeout |
 | half of a surrogate pair in the text | JavaScript | databases store U+FFFD in its place, and a search for either looks for U+FFFD |
 | punctuation and case outside ASCII | Redshift | not tested |
 
@@ -364,10 +367,6 @@ for minutes. This way the time grows with the length of the text, not with its
 square or worse. `backtrackingPatternFor` builds that form and `patternFor`
 builds the plain one for the other SQL engines, which do not backtrack.
 
-In MongoDB and MariaDB, a long phrase uses a form that only PCRE understands,
-because both limit the length of a pattern. JavaScript reimplementations of the
-MongoDB query language reject such a filter.
-
 ## Upgrading from 0.2.0
 
 - **Characters outside ASCII are part of a word.** `café` no longer finds "caf"
@@ -381,7 +380,12 @@ MongoDB query language reject such a filter.
   `'postgres'` now produces.
 - **The patterns changed, and differ per database.** Adjust tests or caches that
   compare them, and compare parsed queries instead where you can.
+- **`patternFor` is for JavaScript-like engines.** Its result now holds `\x00`,
+  which PostgreSQL and Redshift reject. Use `toSql`, which writes the pattern
+  for each database.
 - **Very long terms are a `ParseError`.** See [`parse`](#parsequery-string-ast--null).
+- **Browsers need `String.prototype.toWellFormed`**, which is newer than ES2022:
+  Chrome 111, Firefox 119 or Safari 16.4.
 
 ## Development
 

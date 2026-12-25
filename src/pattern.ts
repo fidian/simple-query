@@ -89,13 +89,13 @@ const OTHER_FORMS =
 function caseForms(character: string): { same: string[]; other: string[] } {
     // The lower case of İ is an i and a separate dot.
     const lower = character.toLowerCase().slice(0, character.length);
+    const upper = lower.toUpperCase();
     const regex = new RegExp(character, 'iu');
     const forms = [
         ...new Set([
             lower,
-            character.toUpperCase(),
-            lower.toUpperCase(),
-            character.toUpperCase().toLowerCase(),
+            upper,
+            upper.toLowerCase(),
             ...(OTHER_FORMS.match(new RegExp(character, 'giu')) ?? []),
         ]),
         // Longer forms, such as SS for ß, are never compared with.
@@ -311,15 +311,13 @@ function split(text: string): string[] {
 }
 
 /**
- * Whether a term is more than the databases accept. Each has a limit on the
- * length of a pattern or the work it may cause; these are within all of them.
+ * Whether a term is more than the databases accept. MongoDB is the strictest: it
+ * limits the size of a pattern, and each step from one word to the next, with
+ * or without a wildcard, repeats the list of separators. A shorter way to write
+ * the pattern would fail on long runs of spaces in the text.
  */
 export function isTooLong(text: string): boolean {
-    return (
-        text.length > 8000 ||
-        split(text).length > 1000 ||
-        (text.match(/\*+/g)?.length ?? 0) > 100
-    );
+    return text.length > 1000 || split(text).length > 100;
 }
 
 /**
@@ -406,24 +404,6 @@ export function backtrackingPatternFor(
             })
             .join('')}`;
     });
-}
-
-/**
- * As `backtrackingPatternFor`, for the PCRE of MongoDB and MariaDB, which limit
- * the length of a pattern. A long phrase names the separators once and refers
- * to them between its words. Short ones do not, because JavaScript does not
- * understand that, and there are other readers of MongoDB filters.
- */
-export function pcrePatternFor(
-    term: TermNode,
-    spelling: Spelling = PLAIN,
-): string {
-    const pattern = backtrackingPatternFor(term, spelling);
-    const separators = `[${spelling.separators}]`;
-
-    return pattern.length > 8000
-        ? `${pattern.replaceAll(`${separators}+`, '(?&s)+')}(?(DEFINE)(?<s>${separators}))`
-        : pattern;
 }
 
 function build(

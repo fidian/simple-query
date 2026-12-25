@@ -214,6 +214,19 @@ describe('the search text, spelled for one engine', () => {
         ['k', '[k\\u212a]', 'k', 'k'],
         ['Sun', '[S\\u017f]un', 'Sun', 'Sun'],
         ['𐐨', '[\\U00010428\\U00010400]', '[\\x{10428}\\x{10400}]', '\\x{10428}'],
+        // PostgreSQL loses a title case letter that is not written as a range.
+        [
+            'ǅ',
+            '[ǅ\\u01c6\\u01c4\\u01c5-\\u01c5]',
+            '[\\x{1c5}\\x{1c6}\\x{1c4}]',
+            '\\x{1c5}',
+        ],
+        [
+            'ǆ',
+            '[ǆ\\u01c4\\u01c5\\u01c5-\\u01c5]',
+            '[\\x{1c6}\\x{1c4}\\x{1c5}]',
+            '\\x{1c6}',
+        ],
         // MySQL alone would let these match each other, and ﬃ.
         ['ss', '[s\\u017f][s\\u017f]', '[s]s', 'ss'],
         ['ß', '[ß\\u1e9e]', '[\\x{df}\\x{1e9e}]', '\\x{df}'],
