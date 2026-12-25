@@ -58,15 +58,68 @@ function bracedEscape(character: string): string {
     return `\\x{${(character.codePointAt(0) as number).toString(16)}}`;
 }
 
-/** Second lower case letters: the upper case of ς is Σ, and that of Σ is σ. */
-const SECOND_LOWER = [...'µςϐϑϕϖϰϱϵẛι'];
+/** The characters that `caseForms` has something to say about. */
+const CASED = /[ks]|[^\0-\x7f]/giu;
 
 /**
- * Makes PostgreSQL match the same upper and lower case forms of a character as
- * JavaScript. By itself it compares only with the direct upper and lower case,
- * so σ misses the ς at the end of a word and a database with the C locale
- * misses É for é. Those forms are added: `[é\u00c9]`. It also lets ı match I,
- * and İ match i, which a lookahead takes out: `(?![i])İ`.
+ * Characters that equal another one without being its direct upper or lower
+ * case, such as the long s, the Kelvin sign and the ς at the end of a word.
+ */
+const OTHER_FORMS = [...'ſ\u212a\u212bẞµςϐϑϴϕϖϰϱϵẛι\u2126'];
+
+/**
+ * The other characters that may differ from this one only in case, sorted into
+ * those that match it and those that do not. What the `iu` flags of JavaScript
+ * say decides, because PCRE, ICU and the engines of Go and DuckDB agree.
+ */
+function caseForms(character: string): { same: string[]; other: string[] } {
+    // The lower case of İ is an i and a separate dot.
+    const lower = character.toLowerCase().slice(0, character.length);
+    const upper = character.toUpperCase();
+    const regex = new RegExp(character, 'iu');
+    const forms = [
+        ...new Set([
+            lower,
+            upper,
+            lower.toUpperCase(),
+            upper.toLowerCase(),
+            ...OTHER_FORMS.filter((form) => regex.test(form)),
+        ]),
+        // Longer forms, such as SS for ß, are never compared with.
+    ].filter((form) => form !== character && [...form].length === 1);
+
+    return {
+        same: forms.filter((form) => regex.test(form)),
+        other: forms.filter((form) => !regex.test(form)),
+    };
+}
+
+/**
+ * Makes JavaScript match the case forms that the `i` flag misses: `[sſ]`. The
+ * `u` flag would do that too, but it makes wildcard searches slower on text that
+ * is not Latin, and
+ * `sqliteRegexp` would reject patterns of the application's own.
+ */
+function scriptCharacter(character: string): string {
+    const regex = new RegExp(character, 'i');
+    const added = caseForms(character).same.filter((form) => !regex.test(form));
+
+    if (added.length === 0) {
+        return character;
+    }
+
+    // Without the `u` flag, brackets would split a character above U+FFFF.
+    return character.length > 1
+        ? `(?:${character}|${added.join('|')})`
+        : `[${character}${added.join('')}]`;
+}
+
+/**
+ * Makes PostgreSQL match the same case forms as the others. By itself it
+ * compares only with the direct upper and lower case, so σ misses the ς at the
+ * end of a word and a database with the C locale misses É for é. Those forms
+ * are added: `[é\u00c9]`. It also lets ı match I, and İ match i, which a
+ * lookahead takes out: `(?![iI])İ`.
  *
  * The character itself is not escaped, because `\u` means Unicode only in some
  * database encodings, while the server converts the character to any of them.
@@ -75,40 +128,21 @@ const SECOND_LOWER = [...'µςϐϑϕϖϰϱϵẛι'];
  * rejects a character that its encoding does not have.
  */
 function postgresCharacter(character: string): string {
-    if (character === '’' || character.length > 1) {
-        return unicodeEscape(character);
-    }
-
-    const upper = character.toUpperCase();
-    const same = new RegExp(character, 'i');
-    const forms = new Set([
-        // The lower case of İ is an i and a separate dot.
-        character.toLowerCase().charAt(0),
-        upper,
-        upper.toLowerCase(),
-        ...SECOND_LOWER.filter((form) => form.toUpperCase() === upper),
-    ]);
-    let added = '';
-    let removed = '';
-
-    forms.delete(character);
-
-    for (const form of forms) {
-        // Longer forms, such as SS for ß, are never compared with.
-        if (form.length === 1) {
-            const written = form.replace(NON_ASCII, unicodeEscape);
-
-            if (same.test(form)) {
-                added += written;
-            } else {
-                removed += written;
-            }
-        }
-    }
+    const { same, other } = caseForms(character);
+    const write = (forms: string[]) =>
+        forms.join('').replace(NON_ASCII, unicodeEscape);
+    // The operator itself matches k with K, but not the Kelvin sign with k.
+    const added = write(
+        same.filter((form) => character > '\x7f' || form > '\x7f'),
+    );
+    const written =
+        character === '’' || character.length > 1
+            ? unicodeEscape(character)
+            : character;
 
     return (
-        (removed === '' ? '' : `(?![${removed}])`) +
-        (added === '' ? character : `[${character}${added}]`)
+        (other.length === 0 ? '' : `(?![${write(other)}])`) +
+        (added === '' ? written : `[${written}${added}]`)
     );
 }
 
@@ -132,10 +166,16 @@ export const PLAIN: Spelling = {
     word: escape,
 };
 
+/** For the regular expressions of JavaScript, which SQLite uses as well. */
+export const SCRIPT: Spelling = {
+    separators: PLAIN.separators,
+    word: (word) => escape(word).replace(CASED, scriptCharacter),
+};
+
 export const POSTGRES: Spelling = {
     separators:
         ASCII_SEPARATORS + OTHER_SEPARATORS.replace(NON_ASCII, unicodeEscape),
-    word: (word) => escape(word).replace(NON_ASCII, postgresCharacter),
+    word: (word) => escape(word).replace(CASED, postgresCharacter),
 };
 
 /** Only ASCII separators, because no other spelling was tried on Redshift. */
@@ -323,7 +363,7 @@ function build(
  * different answers for identical input.
  */
 export function regexFor(term: TermNode): RegExp {
-    return new RegExp(backtrackingPatternFor(term), 'i');
+    return new RegExp(backtrackingPatternFor(term, SCRIPT), 'i');
 }
 
 /**

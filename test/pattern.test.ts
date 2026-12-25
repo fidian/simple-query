@@ -207,11 +207,15 @@ describe('the search text, spelled for one engine', () => {
         ['μ', '[μ\\u039c\\u00b5]', '\\x{3bc}', '\\x{3bc}'],
         // PostgreSQL alone would let these match I, i and k.
         ['ı', '(?![Ii])ı', '\\x{131}', '\\x{131}'],
-        ['İ', '(?![i])İ', '\\x{130}', '\\x{130}'],
-        ['\u212a', '(?![k])\u212a', '\\x{212a}', '\\x{212a}'],
+        ['İ', '(?![iI])İ', '\\x{130}', '\\x{130}'],
+        // The Kelvin sign and the long s, which the others match by themselves.
+        ['\u212a', '[\u212akK]', '\\x{212a}', '\\x{212a}'],
+        ['k', '[k\\u212a]', 'k', 'k'],
+        ['Sun', '[S\\u017f]un', 'Sun', 'Sun'],
+        ['𐐨', '[\\U00010428\\U00010400]', '\\x{10428}', '\\x{10428}'],
         // MySQL alone would let these match each other, and ﬃ.
-        ['ss', 'ss', '[s]s', 'ss'],
-        ['ß', 'ß', '[\\x{df}]', '\\x{df}'],
+        ['ss', '[s\\u017f][s\\u017f]', '[s]s', 'ss'],
+        ['ß', '[ß\\u1e9e]', '[\\x{df}]', '\\x{df}'],
         ['OFFICE', 'OFFICE', 'O[F][F]ICE', 'OFFICE'],
         // Not every PostgreSQL encoding has these, but phones type them.
         ['don’t', 'don\\u2019t', 'don\\x{2019}t', 'don\\x{2019}t'],
@@ -229,11 +233,16 @@ describe('the search text, spelled for one engine', () => {
         });
     }
 
-    it('gives PostgreSQL exactly the forms that JavaScript matches', () => {
-        // JavaScript understands this spelling, except for the characters above
-        // U+FFFF, and without the `i` flag only the listed forms match.
-        for (let code = 0x80; code < 0x2000; code += 1) {
-            const character = String.fromCharCode(code);
+    it('gives PostgreSQL and JavaScript the forms of the iu flags', () => {
+        // JavaScript understands the spelling for PostgreSQL, apart from the
+        // form of the characters above U+FFFF, and without the `i` flag only
+        // the listed forms match.
+        for (let code = 0x80; code < 0x10500; code += 1) {
+            if (code === 0x2d00) {
+                code = 0x10400; // on to the Deseret letters
+            }
+
+            const character = String.fromCodePoint(code);
 
             if (regexFor(quoted('a')).test(`a${character}`)) {
                 continue; // a separator
@@ -244,8 +253,11 @@ describe('the search text, spelled for one engine', () => {
                 openStart: true,
                 openEnd: true,
             };
-            const spelled = new RegExp(`^${patternFor(whole, POSTGRES)}$`);
-            const plain = new RegExp(`^${character}$`, 'i');
+            const spelled = new RegExp(
+                `^${patternFor(whole, POSTGRES).replace(/\\U0*(\w{5})/g, '\\u{$1}')}$`,
+                'u',
+            );
+            const plain = new RegExp(`^${character}$`, 'iu');
 
             for (const form of [
                 character,
@@ -256,6 +268,10 @@ describe('the search text, spelled for one engine', () => {
                 expect(spelled.test(form), `${character} on ${form}`).toBe(
                     plain.test(form),
                 );
+                expect(
+                    new RegExp(`^(${regexFor(whole).source})$`, 'i').test(form),
+                    `JavaScript: ${character} on ${form}`,
+                ).toBe(plain.test(form));
             }
         }
     });
@@ -264,6 +280,34 @@ describe('the search text, spelled for one engine', () => {
 describe('regexFor', () => {
     it('is case insensitive', () => {
         expect(regexFor(last('tes')).test('TEST')).toBe(true);
+    });
+
+    it('matches the case forms that the i flag alone misses', () => {
+        // Every database does, so JavaScript has to as well.
+        for (const pair of ['sſ', 'k\u212a', 'å\u212b', 'ßẞ', 'ω\u2126', '𐐨𐐀']) {
+            const [one, two] = [...pair] as [string, string];
+
+            for (const [text, row] of [
+                [one, two],
+                [two, one],
+                [one.toUpperCase(), two],
+            ] as const) {
+                if ([...text].length === 1) {
+                    expect(
+                        regexFor(quoted(`a${text}b`)).test(`A${row}B`),
+                        `${text} on ${row}`,
+                    ).toBe(true);
+                }
+            }
+        }
+
+        expect(regexFor(quoted('ß')).test('ss')).toBe(false);
+        expect(regexFor(quoted('kapı')).test('KAPI')).toBe(false);
+    });
+
+    it('copes with half of a surrogate pair', () => {
+        expect(regexFor(last('\ud83d')).test('a \ud83d')).toBe(true);
+        expect(regexFor(last('a*b')).test('a\ude00b')).toBe(true);
     });
 
     it('does not carry lastIndex between calls', () => {

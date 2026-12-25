@@ -100,7 +100,8 @@ punctuation. Those separate words, so `hello` finds “hello” and `blue` finds
 
 An accent stored as a separate character does not match the single accented
 letter; normalize both sides first when that matters. Upper and lower case are
-compared one character at a time, so ß does not match "ss".
+compared one character at a time, so ß matches its capital ẞ but not "ss". The
+long s (ſ), the Kelvin sign and the Ångström sign match s, k and å.
 
 Everything else is a separator, and a separator inside a term matches *any*
 separator. `CARBONATE-VITAMIN` finds "CARBONATE VITAMIN" and "CARBONATE/VITAMIN"
@@ -321,8 +322,6 @@ In the normal matching mode, `toSql` and `toMongo` return the same rows as
 
 | Search | Backend | Difference |
 | --- | --- | --- |
-| `sun`, `kelvin`, `ångström`, `straße` | all but JavaScript, SQLite, PostgreSQL | also finds the rare look-alikes: long s (ſun), the Kelvin and Ångström signs, capital ẞ; and the other way round |
-| letters above U+FFFF that have two cases, such as Deseret `𐐨` | all but JavaScript and SQLite | also finds the other case |
 | `ﬃ`, `ﬁ` and other joined letters typed in the search | MySQL | also finds "ffi", "fi" |
 | `İ` or `ŉ` | MySQL | also finds the same letter stored as two characters |
 | `ǆ`, `ǉ`, `ǌ`, `ǳ` | PostgreSQL | misses the title case `ǅ`, `ǈ`, `ǋ`, `ǲ` |

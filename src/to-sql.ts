@@ -8,6 +8,7 @@ import {
     patternFor,
     POSTGRES,
     REDSHIFT,
+    SCRIPT,
 } from './pattern.js';
 import { resolveField } from './fields.js';
 
@@ -141,7 +142,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: () => '?',
         regexp: (column, placeholder) => `${column} REGEXP ${placeholder}`,
-        pattern: backtrackingPatternFor,
+        pattern: (term) => backtrackingPatternFor(term, SCRIPT),
         pad: (column) => `' ' || ${column} || ' '`,
     },
 };

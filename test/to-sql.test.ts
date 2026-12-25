@@ -8,6 +8,9 @@ const START = startOf(LITERAL);
 const END = endOf(LITERAL);
 const PG_START = startOf(UNICODE);
 const PG_END = endOf(UNICODE);
+/** With the long s, which every other database finds by itself. */
+const PG_S = '[s\\u017f]';
+const PG_BIG_S = '[S\\u017f]';
 
 const ONE: FieldSpec = { searchable: ['name'] };
 const MANY: FieldSpec = {
@@ -42,7 +45,7 @@ describe('toSql', () => {
             `${PG_START}x${PG_END}`,
             `${PG_START}DROP${PG_END}`,
             `${PG_START}TABLE${PG_END}`,
-            `${PG_START}person${PG_END}`,
+            `${PG_START}per${PG_S}on${PG_END}`,
         ]);
     });
 
@@ -59,14 +62,14 @@ describe('toSql', () => {
         expect(result.text).toBe(
             '(COALESCE("name" ~* $1, FALSE) OR COALESCE("code" ~* $2, FALSE))',
         );
-        expect(result.values).toEqual([`${PG_START}TES`, `${PG_START}TES`]);
+        expect(result.values).toEqual([`${PG_START}TE${PG_BIG_S}`, `${PG_START}TE${PG_BIG_S}`]);
     });
 
     it('narrows a tagged term to one column', () => {
         expect(toSql(parse('name:TES'), MANY, { dialect: 'postgres' })).toEqual(
             {
                 text: 'COALESCE("name" ~* $1, FALSE)',
-                values: [`${PG_START}TES`],
+                values: [`${PG_START}TE${PG_BIG_S}`],
             },
         );
     });
@@ -348,6 +351,18 @@ describe('sqliteRegexp', () => {
     it('matches the way the other backends do', () => {
         expect(sqliteRegexp(`${START}TES`, 'TEST')).toBe(1);
         expect(sqliteRegexp(`${START}TES${END}`, 'TEST')).toBe(0);
+    });
+
+    it('matches the same case forms as the predicate', () => {
+        const [pattern] = toSql(parse('Kelvins'), ONE, {
+            dialect: 'sqlite',
+        }).values;
+
+        expect(sqliteRegexp(pattern as string, '\u212aelvinſ')).toBe(1);
+    });
+
+    it('accepts patterns of the application that the u flag rejects', () => {
+        expect(sqliteRegexp('a\\-b', 'A-B')).toBe(1);
     });
 
     it('is case insensitive', () => {
