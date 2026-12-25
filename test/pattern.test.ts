@@ -382,12 +382,6 @@ describe('regexFor', () => {
 });
 
 describe('likePatternFor', () => {
-    it('lowercases one character to one, the way databases do', () => {
-        const value = 'ΣΟΦΟΣ İstanbul';
-        const term = { type: 'term', value, quoted: true } as TermNode;
-
-        expect(likePatternFor(term)).toBe('% σοφοσ istanbul %');
-    });
 
     it('pads a whole word with spaces', () => {
         expect(likePatternFor(word('FIRST'))).toBe('% first %');

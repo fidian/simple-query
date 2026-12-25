@@ -501,18 +501,9 @@ function escapeLike(text: string): string {
     return text.replace(/[!%_]/g, `${LIKE_ESCAPE}$&`);
 }
 
-/**
- * One character for one character, as databases do it. JavaScript makes ς of the
- * Σ at the end of a word, and an i with a separate dot of İ, so ΣΟΦΟΣ and
- * İstanbul would not even find themselves.
- */
-function lowerCase(text: string): string {
-    return text.replace(/Σ/g, 'σ').replace(/İ/g, 'i').toLowerCase();
-}
-
 function likeWords(text: string): string {
     return split(text)
-        .map((word) => lowerCase(escapeLike(word)))
+        .map((word) => escapeLike(word))
         .join(' ');
 }
 
@@ -541,7 +532,7 @@ export function likePatternFor(term: TermNode): string {
     if (term.quoted) {
         const body = likeWords(term.value);
 
-        return body === '' ? '%' : `% ${body} %`;
+        return (body === '' ? '%' : `% ${body} %`).toLowerCase();
     }
 
     const body = term.value
@@ -557,5 +548,19 @@ export function likePatternFor(term: TermNode): string {
     const start = term.openStart ? '%' : '% ';
     const end = term.openEnd ? '%' : ' %';
 
-    return `${start}${body}${end}`;
+    return `${start}${body}${end}`.toLowerCase();
+}
+
+/**
+ * Every LIKE pattern that a term needs: usually one, but two when it has a Σ, ς
+ * or İ, because databases do not agree on their lower case. PostgreSQL with an
+ * ICU locale does the same as JavaScript, which makes ς of the Σ at the end of a
+ * word, and an i with a separate dot of İ. Most others make σ and i.
+ */
+export function likePatternsFor(term: TermNode): string[] {
+    const value = term.value.replace(/[Σς]/g, 'σ').replace(/İ/g, 'i');
+
+    return [
+        ...new Set([likePatternFor(term), likePatternFor({ ...term, value })]),
+    ];
 }

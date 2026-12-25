@@ -409,11 +409,12 @@ In the normal matching mode, `toSql` and `toMongo` return the same rows as
 `matching: 'like'` leaves more to the database. SQLite's `LOWER` only folds
 ASCII, so `café` does not find "CAFÉ" and `москва` does not find "Москва"; the
 same goes for a PostgreSQL database with the `C` locale. Rare second forms of a
-letter, such as `ſ` for `s`, `ϑ` for `θ` or `ς` for `σ`, are only found as typed,
-and most databases take `İ` for an `i`. The default collations
-of MySQL and MariaDB ignore accents, so `café` also finds "cafeteria". A
-character that a latin1 column or connection cannot hold can cause an error or
-wrong results.
+letter, such as `ſ` for `s` or `ϑ` for `θ`, are only found as typed. Databases
+do not agree on the lower case of `Σ` and `İ`, so a term with one of them, or
+with `ς`, binds two patterns, and `İstanbul` also finds "istanbul". The default
+collations of MySQL and MariaDB ignore accents, so `café` also finds
+"cafeteria". A character that a latin1 column or connection cannot hold can
+cause an error or wrong results.
 
 A term with interior wildcards, such as `a*b*c`, uses a lookahead and a
 backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, because those

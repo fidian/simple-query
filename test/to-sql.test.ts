@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { UnknownFieldError, parse, sqliteRegexp, toSql } from '../src/index';
 import { SqlDialect } from '../src/to-sql';
@@ -151,6 +152,10 @@ describe('toSql', () => {
             toSql(parse('a'), ONE, {
                 dialect: 'access' as 'sqlite',
             }),
+        ).toThrow(/Unknown SQL dialect/);
+        // An empty search must not hide the mistake by matching every row.
+        expect(() =>
+            toSql(null, ONE, { dialect: 'access' as 'sqlite' }),
         ).toThrow(/Unknown SQL dialect/);
     });
 
@@ -441,6 +446,78 @@ describe('toSql', () => {
                 text: `("name" IS NOT NULL AND ${ORACLE_TEXT} LIKE :1 ESCAPE '!')`,
                 values: ['% a!_b c %'],
             });
+        });
+
+        it('binds both lower cases of a letter that databases disagree on', () => {
+            expect(
+                toSql(parse('"ΣΟΦΟΣ" b'), MANY, {
+                    dialect: 'postgres',
+                    matching: 'like',
+                    table: 'p',
+                    parameterOffset: 3,
+                }).values,
+            ).toEqual(
+                ['% σοφος %', '% σοφοσ %', '% σοφος %', '% σοφοσ %', '% b%', '% b%'],
+            );
+            expect(
+                toSql(parse('NOT "İ"'), ONE, {
+                    dialect: 'postgres',
+                    matching: 'like',
+                }),
+            ).toEqual({
+                text: `(NOT COALESCE((LOWER(' ' || "name" || ' ') LIKE $1 ESCAPE '!' OR LOWER(' ' || "name" || ' ') LIKE $2 ESCAPE '!'), FALSE))`,
+                values: ['% i\u0307 %', '% i %'],
+            });
+            expect(
+                toSql(parse('"ς"'), ONE, {
+                    dialect: 'oracle',
+                    matching: 'like',
+                }).text,
+            ).toBe(
+                `("name" IS NOT NULL AND (${ORACLE_TEXT} LIKE :1 ESCAPE '!' OR ${ORACLE_TEXT} LIKE :2 ESCAPE '!'))`,
+            );
+        });
+
+        it('finds Greek and Turkish capitals however LOWER writes them', () => {
+            const lowers = {
+                // PostgreSQL with an ICU locale.
+                icu: (text: string) => text.toLowerCase(),
+                // Oracle, SQL Server, MySQL and most other PostgreSQL databases.
+                simple: (text: string) =>
+                    text.replace(/Σ/g, 'σ').replace(/İ/g, 'i').toLowerCase(),
+            };
+
+            for (const [name, lower] of Object.entries(lowers)) {
+                const db = new DatabaseSync(':memory:');
+
+                db.function('lower', (text) => lower(text as string));
+
+                const finds = (query: string, row: string) => {
+                    const { text, values } = toSql(parse(query), ONE, {
+                        dialect: 'sqlite',
+                        matching: 'like',
+                    });
+
+                    return db
+                        .prepare(`SELECT ${text} AS found FROM (SELECT ? AS name)`)
+                        .get(...values, row)?.['found'];
+                };
+
+                for (const [query, row] of [
+                    ['"ΣΟΦΟΣ"', 'ΣΟΦΟΣ'],
+                    ['"ΣΟΦΟΣ"', 'σοφος'],
+                    ['"σοφος"', 'ΣΟΦΟΣ'],
+                    ['ΣΟΦΟΣ', 'ΣΟΦΟΣ'],
+                    ['ΣΟΦΟΣ', 'ΣΟΦΟΣΑ'],
+                    ['"ΟΔΟΣ ΣΟΦΟΣ"', 'Η ΟΔΟΣ ΣΟΦΟΣ Α'],
+                    ['İstanbul', 'İstanbul'],
+                    ['"İSTANBUL"', 'İstanbul'],
+                ] as const) {
+                    expect(finds(query, row), `${name} ${query} ${row}`).toBe(1);
+                }
+
+                expect(finds('"ΣΟΦΟΣ"', 'ΣΟΦΟ')).toBe(0);
+            }
         });
 
         it('anchors a word with spaces and opens a prefix', () => {

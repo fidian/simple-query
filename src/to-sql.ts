@@ -2,7 +2,7 @@ import { Ast, FieldSpec, TermNode } from './types.js';
 import {
     backtrackingPatternFor,
     LIKE_ESCAPE,
-    likePatternFor,
+    likePatternsFor,
     MARIADB,
     MYSQL,
     ORACLE_SEPARATORS,
@@ -271,16 +271,20 @@ class SqlBuilder {
         this.#truth = this.#dialect.truth ?? BOOLEANS;
     }
 
-    build(node: Ast, scope: string | null): string {
+    build(node: Ast | null, scope: string | null): string {
+        if (node === null) {
+            return this.#truth.always;
+        }
+
         switch (node.type) {
             case 'term': {
-                const pattern =
+                const patterns =
                     this.#matching === 'like'
-                        ? likePatternFor(node)
-                        : this.#dialect.pattern(node);
+                        ? likePatternsFor(node)
+                        : [this.#dialect.pattern(node)];
 
                 if (scope !== null) {
-                    return this.#match(scope, pattern);
+                    return this.#match(scope, patterns);
                 }
 
                 const searchable = this.#fields.searchable;
@@ -290,11 +294,11 @@ class SqlBuilder {
                 }
 
                 if (searchable.length === 1) {
-                    return this.#match(searchable[0] as string, pattern);
+                    return this.#match(searchable[0] as string, patterns);
                 }
 
                 return `(${searchable
-                    .map((field) => this.#match(field, pattern))
+                    .map((field) => this.#match(field, patterns))
                     .join(' OR ')})`;
             }
 
@@ -322,27 +326,35 @@ class SqlBuilder {
      * column makes the comparison null, NOT null is null, and the row drops
      * out. Both other backends treat a missing value as "does not match", so
      * negating it has to include that row.
+     *
+     * One of the patterns has to match.
      */
-    #match(path: string, pattern: string): string {
+    #match(path: string, patterns: string[]): string {
         const column = columnFor(path, this.#dialect, this.#table);
 
         // Any text at all matches. MySQL rejects an empty regular expression.
-        if (pattern === '') {
+        if (patterns[0] === '') {
             return `(${column} IS NOT NULL)`;
         }
 
-        const placeholder = this.#dialect.placeholder(
-            this.#offset + this.values.length,
-        );
+        const comparisons = patterns.map((pattern) => {
+            const placeholder = this.#dialect.placeholder(
+                this.#offset + this.values.length,
+            );
 
-        this.values.push(pattern);
+            this.values.push(pattern);
 
-        const comparison =
-            this.#matching === 'like'
+            return this.#matching === 'like'
                 ? likeMatch(this.#dialect, column, placeholder)
                 : this.#dialect.regexp(column, placeholder);
+        });
 
-        return this.#truth.known(column, comparison);
+        return this.#truth.known(
+            column,
+            comparisons.length === 1
+                ? (comparisons[0] as string)
+                : `(${comparisons.join(' OR ')})`,
+        );
     }
 }
 
@@ -369,12 +381,6 @@ export function toSql(
     fields: FieldSpec,
     options: SqlOptions,
 ): SqlResult {
-    if (ast === null) {
-        const { always } = DIALECTS[options.dialect]?.truth ?? BOOLEANS;
-
-        return { text: always, values: [] };
-    }
-
     const builder = new SqlBuilder(fields, options);
     const text = builder.build(ast, null);
 
