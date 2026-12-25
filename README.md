@@ -338,9 +338,10 @@ character that a latin1 column or connection cannot hold can cause an error or
 wrong results.
 
 A term with several interior wildcards, such as `a*b*c`, uses a lookahead and a
-backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, so that a hostile query cannot
-make the engine backtrack for minutes. `backtrackingPatternFor` builds that form
-and `patternFor` builds the plain one the other SQL engines get.
+backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, so that a
+hostile query cannot make the engine backtrack for minutes.
+`backtrackingPatternFor` builds that form and `patternFor` builds the plain one
+the other SQL engines get.
 
 ## Development
 
