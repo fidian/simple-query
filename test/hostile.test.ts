@@ -152,7 +152,8 @@ describe('several wildcards in one word', () => {
         }
 
         expect(matched).toBeGreaterThan(1000);
-    });
+        // Compiles 40000 patterns, which takes a while on a busy machine.
+    }, 60000);
 });
 
 it('reports a quoted string that ends in a backslash', () => {

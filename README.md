@@ -54,6 +54,11 @@ toString(ast);   // '(TEST AND YORK*)'
 | `name:Tyler` | Only look at the `name` field. |
 | `name:(NOT "Tyler")` | Negation inside a tag needs the parentheses. |
 
+The curly double quotes “ and ” work exactly like the straight one, in any
+combination, because phones and word processors insert them unasked. A backslash
+makes any of the three part of the phrase. A phrase can also be written in
+straight single quotes. The curly ones, ‘ and ’, do not quote anything.
+
 Matching is case-insensitive throughout. `AND`, `OR` and `NOT` are recognized in
 any case. Precedence is the usual one: `NOT` binds tighter than `AND`, which
 binds tighter than `OR`.

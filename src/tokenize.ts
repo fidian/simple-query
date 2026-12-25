@@ -11,8 +11,16 @@ export type Token =
 
 const WHITESPACE = ' \n\r\t\f\v';
 
+/**
+ * The double quotes. Phones and word processors replace the straight one with
+ * the curly ones, sometimes only on one side, so any of them starts a phrase
+ * and any of them ends it. The single curly quotes are not included, because
+ * U+2019 is also an apostrophe.
+ */
+const DOUBLE_QUOTES = '"\u201c\u201d';
+
 /** Ends a bare word. Quotes stop one too, so `name:"a b"` splits cleanly. */
-const TERMINATORS = `${WHITESPACE}()"`;
+const TERMINATORS = `${WHITESPACE}()${DOUBLE_QUOTES}`;
 
 /**
  * A tag name, followed by the colon that marks it. Anchored with the sticky
@@ -28,14 +36,14 @@ function readQuoted(
     query: string,
     start: number,
 ): { value: string; next: number } {
-    const quote = query.charAt(start);
+    const quotes = query.charAt(start) === "'" ? "'" : DOUBLE_QUOTES;
     let position = start + 1;
     let value = '';
 
     while (position < query.length) {
         const character = query.charAt(position);
 
-        if (character === quote) {
+        if (quotes.includes(character)) {
             return { value, next: position + 1 };
         }
 
@@ -118,7 +126,7 @@ export function tokenize(query: string): Token[] {
             continue;
         }
 
-        if (character === '"' || character === "'") {
+        if (character === "'" || DOUBLE_QUOTES.includes(character)) {
             const start = position;
             const quoted = readQuoted(query, position);
             tokens.push({

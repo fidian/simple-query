@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tokenize } from '../src/index';
+import { ParseError, tokenize } from '../src/index';
 
 describe('tokenize', () => {
     it('splits on whitespace', () => {
@@ -27,6 +27,41 @@ describe('tokenize', () => {
     it('accepts single quotes as well as double', () => {
         expect(tokenize("'a b'")).toEqual([
             { kind: 'term', value: 'a b', quoted: true, position: 0 },
+        ]);
+    });
+
+    it('accepts curly double quotes, in any combination', () => {
+        for (const open of '"“”') {
+            for (const close of '"“”') {
+                expect(tokenize(`x${open}a b${close}c`)).toEqual([
+                    { kind: 'term', value: 'x', quoted: false, position: 0 },
+                    { kind: 'term', value: 'a b', quoted: true, position: 1 },
+                    { kind: 'term', value: 'c', quoted: false, position: 6 },
+                ]);
+            }
+        }
+    });
+
+    it('escapes a curly quote with a backslash', () => {
+        expect(tokenize('“a \\” b”')).toEqual([
+            { kind: 'term', value: 'a ” b', quoted: true, position: 0 },
+        ]);
+    });
+
+    it('reports a curly quote that is never closed', () => {
+        expect(() => tokenize('a “b c')).toThrow(ParseError);
+    });
+
+    it('keeps curly double quotes inside single quotes', () => {
+        expect(tokenize("'a “b” c'")).toEqual([
+            { kind: 'term', value: 'a “b” c', quoted: true, position: 0 },
+        ]);
+    });
+
+    it('does not read single curly quotes as quotes', () => {
+        expect(tokenize('‘don’t go’').map((token) => token.kind)).toEqual([
+            'term',
+            'term',
         ]);
     });
 

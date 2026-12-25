@@ -33,6 +33,10 @@ describe('toString', () => {
         expect(toString(parse('"a \\"b\\" c"'))).toBe('"a \\"b\\" c"');
     });
 
+    it('escapes curly double quotes inside a quoted term', () => {
+        expect(toString(parse("'a “b” c'"))).toBe('"a \\“b\\” c"');
+    });
+
     it('escapes a backslash inside a quoted term', () => {
         expect(toString(parse('"back\\\\slash"'))).toBe('"back\\\\slash"');
     });
@@ -57,6 +61,8 @@ describe('toString', () => {
             '(a OR b) AND c',
             'NOT (x y)',
             '"hello world"',
+            '“hello world”',
+            String.raw`'a “b” "c" \\\\ d'`,
             'name:Tyler',
             'name:(NOT "Tyler")',
             'a* b',

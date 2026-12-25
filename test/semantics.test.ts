@@ -366,6 +366,9 @@ describe('characters outside ASCII are word characters', () => {
         { query: 'hello', expected: ['“hello” world'] },
         { query: 'blue', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '"red blue"', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '“red blue”', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '”red blue"', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '“blue red”', expected: [] },
         { query: 'red—blue', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '大阪', expected: ['東京！大阪'] },
         // The curly apostrophe does not.

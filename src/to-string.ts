@@ -25,7 +25,7 @@ export function toString(ast: Ast | null): string {
 }
 
 function quote(value: string): string {
-    return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    return `"${value.replace(/[\\"\u201c\u201d]/g, '\\$&')}"`;
 }
 
 function render(node: Ast): string {
