@@ -34,32 +34,138 @@ const OTHER_SEPARATORS =
     '\u00a0\u00a1\u00ab\u00bb\u00bf\u2000-\u200b\u2010-\u2018\u201a-\u205f' +
     '\u3000-\u3003\u3008-\u3011\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65';
 
-function escapeWith(prefix: string, suffix: string): string {
-    return OTHER_SEPARATORS.replace(
-        /[^-]/g,
-        (character) =>
-            prefix +
-            character.charCodeAt(0).toString(16).padStart(4, '0') +
-            suffix,
+/** Characters with meaning in a regular expression. */
+const NEEDS_ESCAPE = /[.*+?^${}()|[\]\\/-]/g;
+
+/** A whole character outside ASCII, including those above U+FFFF. */
+const NON_ASCII = /[^\0-\x7f]/gu;
+
+function escape(text: string): string {
+    return text.replace(NEEDS_ESCAPE, '\\$&');
+}
+
+/** `\u2014`, or `\U0001f600` above U+FFFF. */
+function unicodeEscape(character: string): string {
+    const code = (character.codePointAt(0) as number).toString(16);
+
+    return code.length > 4
+        ? `\\U${code.padStart(8, '0')}`
+        : `\\u${code.padStart(4, '0')}`;
+}
+
+/** `\x{2014}` */
+function bracedEscape(character: string): string {
+    return `\\x{${(character.codePointAt(0) as number).toString(16)}}`;
+}
+
+/** Second lower case letters: the upper case of ς is Σ, and that of Σ is σ. */
+const SECOND_LOWER = [...'µςϐϑϕϖϰϱϵẛι'];
+
+/**
+ * Makes PostgreSQL match the same upper and lower case forms of a character as
+ * JavaScript. By itself it compares only with the direct upper and lower case,
+ * so σ misses the ς at the end of a word and a database with the C locale
+ * misses É for é. Those forms are added: `[é\u00c9]`. It also lets ı match I,
+ * and İ match i, which a lookahead takes out: `(?![i])İ`.
+ *
+ * The character itself is not escaped, because `\u` means Unicode only in some
+ * database encodings, while the server converts the character to any of them.
+ * The exceptions are the curly apostrophe, which phones type, and the emoji and
+ * others above U+FFFF: few of those encodings have them, and the server
+ * rejects a character that its encoding does not have.
+ */
+function postgresCharacter(character: string): string {
+    if (character === '’' || character.length > 1) {
+        return unicodeEscape(character);
+    }
+
+    const upper = character.toUpperCase();
+    const same = new RegExp(character, 'i');
+    const forms = new Set([
+        // The lower case of İ is an i and a separate dot.
+        character.toLowerCase().charAt(0),
+        upper,
+        upper.toLowerCase(),
+        ...SECOND_LOWER.filter((form) => form.toUpperCase() === upper),
+    ]);
+    let added = '';
+    let removed = '';
+
+    forms.delete(character);
+
+    for (const form of forms) {
+        // Longer forms, such as SS for ß, are never compared with.
+        if (form.length === 1) {
+            const written = form.replace(NON_ASCII, unicodeEscape);
+
+            if (same.test(form)) {
+                added += written;
+            } else {
+                removed += written;
+            }
+        }
+    }
+
+    return (
+        (removed === '' ? '' : `(?![${removed}])`) +
+        (added === '' ? character : `[${character}${added}]`)
     );
 }
 
+/** How a pattern is written for one engine. */
+export interface Spelling {
+    /**
+     * The characters that separate words, for use inside brackets. They are the
+     * same for every engine but Redshift; only the way they are written
+     * differs. A database or connection that does not use Unicode fails on a
+     * pattern that holds the characters themselves, even when the search is
+     * plain ASCII.
+     */
+    separators: string;
+    /** Writes one word of the search text. */
+    word(word: string): string;
+}
+
+/** Everything as it is, for engines that always use Unicode. */
+export const PLAIN: Spelling = {
+    separators: ASCII_SEPARATORS + OTHER_SEPARATORS,
+    word: escape,
+};
+
+export const POSTGRES: Spelling = {
+    separators:
+        ASCII_SEPARATORS + OTHER_SEPARATORS.replace(NON_ASCII, unicodeEscape),
+    word: (word) => escape(word).replace(NON_ASCII, postgresCharacter),
+};
+
+/** Only ASCII separators, because no other spelling was tried on Redshift. */
+export const REDSHIFT: Spelling = {
+    separators: ASCII_SEPARATORS,
+    word: escape,
+};
+
 /**
- * How the separators are written for one engine. The characters are the same
- * for all engines but Redshift; only their spelling differs. A database or
- * connection that does not use Unicode fails on a pattern that holds the
- * characters themselves, even when the search is plain ASCII.
+ * ASCII only. On a latin1 connection `日本` itself arrives as `??`, which is a
+ * valid pattern that matches every row, and a latin1 column rejects it.
  */
-export const SEPARATORS = {
-    /** The characters themselves, for engines that always use Unicode. */
-    literal: ASCII_SEPARATORS + OTHER_SEPARATORS,
-    /** `\u2014`, for PostgreSQL. */
-    unicodeEscapes: ASCII_SEPARATORS + escapeWith('\\u', ''),
-    /** `\x{2014}`, for ICU and PCRE, which MySQL and MariaDB use. */
-    bracedEscapes: ASCII_SEPARATORS + escapeWith('\\x{', '}'),
-    /** Without the characters outside ASCII. */
-    ascii: ASCII_SEPARATORS,
-} as const;
+export const MARIADB: Spelling = {
+    separators:
+        ASCII_SEPARATORS + OTHER_SEPARATORS.replace(NON_ASCII, bracedEscape),
+    word: (word) => escape(word).replace(NON_ASCII, bracedEscape),
+};
+
+/**
+ * As for MariaDB, but MySQL uses ICU, where "ss" and ß match each other, and so
+ * do "ffi" and the single character ﬃ. That does not happen to a letter in
+ * brackets.
+ */
+export const MYSQL: Spelling = {
+    separators: MARIADB.separators,
+    word: (word) =>
+        escape(word)
+            .replace(/[sf](?=[sfilt])|[ßẞ]/gi, '[$&]')
+            .replace(NON_ASCII, bracedEscape),
+};
 
 /**
  * Word boundaries, written out rather than as `\b`. Two reasons, either of
@@ -89,14 +195,7 @@ function wordEnd(separators: string): string {
  * is added so that it never reaches a database: PostgreSQL and MongoDB reject
  * a pattern that contains it.
  */
-const SEPARATOR = new RegExp(`[\\0${SEPARATORS.literal}]+`);
-
-/** Characters with meaning in a regular expression. */
-const NEEDS_ESCAPE = /[.*+?^${}()|[\]\\/-]/g;
-
-function escape(text: string): string {
-    return text.replace(NEEDS_ESCAPE, '\\$&');
-}
+const SEPARATOR = new RegExp(`[\\0${PLAIN.separators}]+`);
 
 /**
  * Turn one stretch of a term into pattern source.
@@ -108,12 +207,12 @@ function escape(text: string): string {
  *
  * Returns an empty string when the stretch holds no word characters at all.
  */
-function words(text: string, separators: string): string {
+function words(text: string, spelling: Spelling): string {
     return text
         .split(SEPARATOR)
         .filter((word) => word !== '')
-        .map((word) => escape(word))
-        .join(`[${separators}]+`);
+        .map((word) => spelling.word(word))
+        .join(`[${spelling.separators}]+`);
 }
 
 /**
@@ -137,16 +236,16 @@ function words(text: string, separators: string): string {
  */
 export function patternFor(
     term: TermNode,
-    separators: string = SEPARATORS.literal,
+    spelling: Spelling = PLAIN,
 ): string {
-    return build(term, separators, (fragments) =>
-        fragments.join(`[^${separators}]*`),
+    return build(term, spelling, (fragments) =>
+        fragments.join(`[^${spelling.separators}]*`),
     );
 }
 
 /**
  * The same matches as `patternFor`, for engines that backtrack: JavaScript and
- * the PCRE that MongoDB uses.
+ * the PCRE that MongoDB and MariaDB use, and the ICU of MySQL.
  *
  * With several interior wildcards, the plain pattern can be retried in every
  * combination, so `a*a*a*a*a*a*b` against a long run of the letter a takes
@@ -157,10 +256,10 @@ export function patternFor(
  */
 export function backtrackingPatternFor(
     term: TermNode,
-    separators: string = SEPARATORS.literal,
+    spelling: Spelling = PLAIN,
 ): string {
-    return build(term, separators, (fragments) => {
-        const wordClass = `[^${separators}]`;
+    return build(term, spelling, (fragments) => {
+        const wordClass = `[^${spelling.separators}]`;
         const last = fragments.length - 1;
         let group = term.openStart ? 0 : 1;
 
@@ -184,11 +283,13 @@ export function backtrackingPatternFor(
 
 function build(
     term: TermNode,
-    separators: string,
+    spelling: Spelling,
     join: (fragments: string[]) => string,
 ): string {
+    const { separators } = spelling;
+
     if (term.quoted) {
-        const body = words(term.value, separators);
+        const body = words(term.value, spelling);
 
         return body === ''
             ? ''
@@ -198,7 +299,7 @@ function build(
     const body = join(
         term.value
             .split('*')
-            .map((fragment) => words(fragment, separators))
+            .map((fragment) => words(fragment, spelling))
             .filter((fragment) => fragment !== ''),
     );
 

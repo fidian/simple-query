@@ -99,7 +99,8 @@ punctuation. Those separate words, so `hello` finds “hello” and `blue` finds
 "red—blue". The curly apostrophe ’ stays part of its word, as in "don’t".
 
 An accent stored as a separate character does not match the single accented
-letter; normalize both sides first when that matters.
+letter; normalize both sides first when that matters. Upper and lower case are
+compared one character at a time, so ß does not match "ss".
 
 Everything else is a separator, and a separator inside a term matches *any*
 separator. `CARBONATE-VITAMIN` finds "CARBONATE VITAMIN" and "CARBONATE/VITAMIN"
@@ -285,8 +286,10 @@ encoding, or a MySQL connection set to latin1, fails on a pattern that holds
 characters such as “ or —, even when the search is plain ASCII. So the part of
 the list outside ASCII is written as `\u201c` for PostgreSQL and as `\x{201c}`
 for MySQL and MariaDB, and as the characters themselves for the rest.
-Redshift gets only the ASCII part, because no other form has been tried there;
-“hello” in curly quotes is one word to it.
+The characters of the search text that are not ASCII get the same treatment for
+MySQL and MariaDB: on a latin1 connection `日本` would arrive as `??`, a pattern
+that matches every row. Redshift gets only the ASCII part of the list, because no
+other form has been tried there; “hello” in curly quotes is one word to it.
 
 In PostgreSQL the escapes are Unicode only when the database encoding is UTF8 or
 LATIN1. With another encoding, such as WIN1251, they stand for other characters:
@@ -311,13 +314,31 @@ different answers for identical input.
 wrap a whole expression and because `$nor` also treats a missing field as "does
 not match".
 
-Case folding outside ASCII is up to the engine. SQLite's `LOWER` only folds
-ASCII, so with `matching: 'like'` it does not match `CAFÉ` or `Москва` in any
-case. A PostgreSQL database with the `C` locale finds `café` but not `CAFÉ` when
-searching for `café`. MySQL's default collation ignores accents under `LIKE`.
+### Where the backends still differ
+
+In the normal matching mode, `toSql` and `toMongo` return the same rows as
+`toPredicate`, whatever the collation of the column, except here:
+
+| Search | Backend | Difference |
+| --- | --- | --- |
+| `sun`, `kelvin`, `ångström`, `straße` | all but JavaScript, SQLite, PostgreSQL | also finds the rare look-alikes: long s (ſun), the Kelvin and Ångström signs, capital ẞ; and the other way round |
+| letters above U+FFFF that have two cases, such as Deseret `𐐨` | all but JavaScript and SQLite | also finds the other case |
+| `ﬃ`, `ﬁ` and other joined letters typed in the search | MySQL | also finds "ffi", "fi" |
+| `İ` or `ŉ` | MySQL | also finds the same letter stored as two characters |
+| `ǆ`, `ǉ`, `ǌ`, `ǳ` | PostgreSQL | misses the title case `ǅ`, `ǈ`, `ǋ`, `ǲ` |
+| a character that the database encoding does not have, such as `日` in LATIN1 | PostgreSQL | reports an error |
+| anything, in a column with a nondeterministic collation | PostgreSQL | reports an error; PostgreSQL 18 accepts `matching: 'like'` |
+| punctuation and case outside ASCII | Redshift | not tested |
+
+`matching: 'like'` leaves more to the database. SQLite's `LOWER` only folds
+ASCII, so `café` does not find "CAFÉ" and `москва` does not find "Москва"; the
+same goes for a PostgreSQL database with the `C` locale. The default collations
+of MySQL and MariaDB ignore accents, so `café` also finds "cafeteria". A
+character that a latin1 column or connection cannot hold can cause an error or
+wrong results.
 
 A term with several interior wildcards, such as `a*b*c`, uses a lookahead and a
-backreference in JavaScript, MongoDB, MariaDB and SQLite, so that a hostile query cannot
+backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, so that a hostile query cannot
 make the engine backtrack for minutes. `backtrackingPatternFor` builds that form
 and `patternFor` builds the plain one the other SQL engines get.
 

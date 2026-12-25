@@ -175,10 +175,14 @@ describe('toSql', () => {
             });
         });
 
-        it('gives MariaDB, which backtracks, the safe form', () => {
-            expect(
-                toSql(parse('a*b*c'), ONE, { dialect: 'mariadb' }).values[0],
-            ).toContain('\\2');
+        it('gives MySQL and MariaDB, which backtrack, the safe form', () => {
+            // MySQL reports a timeout for a hostile query otherwise.
+            for (const dialect of ['mysql', 'mariadb'] as const) {
+                expect(
+                    toSql(parse('a*b*c'), ONE, { dialect }).values[0],
+                    dialect,
+                ).toContain('\\2');
+            }
         });
 
         it('uses the PostgreSQL operator for CockroachDB', () => {

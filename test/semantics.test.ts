@@ -349,6 +349,17 @@ describe('characters outside ASCII are word characters', () => {
         '東京！大阪',
         "don't",
         'don’t',
+        'ΣΟΦΟΣ',
+        'σοφος',
+        'straße',
+        'STRASSE',
+        'KAPI',
+        'kapı',
+        'a\tb',
+        'a\nb',
+        'back\\slash',
+        '[x] $5',
+        '',
     ];
     const fields: FieldSpec = { searchable: ['name'] };
     const cases: { query: string; expected: string[] }[] = [
@@ -373,6 +384,18 @@ describe('characters outside ASCII are word characters', () => {
         { query: '大阪', expected: ['東京！大阪'] },
         // The curly apostrophe does not.
         { query: '"don"', expected: [] },
+        // Case, compared one character at a time.
+        { query: 'σοφος', expected: ['ΣΟΦΟΣ', 'σοφος'] },
+        { query: 'σοφοσ', expected: ['ΣΟΦΟΣ', 'σοφος'] },
+        { query: 'strasse', expected: ['STRASSE'] },
+        { query: 'STRAßE', expected: ['straße'] },
+        { query: 'kapı', expected: ['kapı'] },
+        { query: 'kapi', expected: ['KAPI'] },
+        // Line breaks, backslashes and other special characters.
+        { query: '"a b"', expected: ['a\tb', 'a\nb'] },
+        { query: 'back\\slash', expected: ['back\\slash'] },
+        { query: '[x', expected: ['[x] $5'] },
+        { query: '$5', expected: ['[x] $5'] },
         { query: "don't", expected: ["don't"] },
         { query: 'don’t', expected: ['don’t'] },
     ];

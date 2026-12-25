@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { parse } from '../src/parse';
 import {
     likePatternFor,
+    MARIADB,
+    MYSQL,
     patternFor,
+    PLAIN,
+    POSTGRES,
+    REDSHIFT,
     regexFor,
-    SEPARATORS,
 } from '../src/pattern';
 import { TermNode } from '../src/types';
 import { ASCII, BRACED, endOf, LITERAL, startOf, UNICODE } from './separators';
@@ -93,13 +97,12 @@ describe('patternFor', () => {
     });
 
     it('spells the same separators the way each engine reads them', () => {
-        expect(SEPARATORS).toEqual({
-            literal: LITERAL,
-            unicodeEscapes: UNICODE,
-            bracedEscapes: BRACED,
-            ascii: ASCII,
-        });
-        expect(patternFor(last('T*T'), SEPARATORS.bracedEscapes)).toBe(
+        expect(PLAIN.separators).toBe(LITERAL);
+        expect(POSTGRES.separators).toBe(UNICODE);
+        expect(REDSHIFT.separators).toBe(ASCII);
+        expect(MARIADB.separators).toBe(BRACED);
+        expect(MYSQL.separators).toBe(BRACED);
+        expect(patternFor(last('T*T'), MARIADB)).toBe(
             `${startOf(BRACED)}T[^${BRACED}]*T`,
         );
     });
@@ -187,6 +190,74 @@ describe('patternFor', () => {
     it('matches anything for a term with no word characters', () => {
         expect(patternFor(openLast(''))).toBe('');
         expect(patternFor(last('--'))).toBe('');
+    });
+});
+
+describe('the search text, spelled for one engine', () => {
+    // Each of these was checked on a real server.
+    const cases: [string, string, string, string][] = [
+        // text, PostgreSQL, MySQL, MariaDB
+        ["TEXT_1'", "TEXT_1'", "TEXT_1'", "TEXT_1'"],
+        ['café', 'caf[é\\u00c9]', 'caf\\x{e9}', 'caf\\x{e9}'],
+        ['日', '日', '\\x{65e5}', '\\x{65e5}'],
+        // The two lower case forms of the Greek sigma, in all directions.
+        ['σ', '[σ\\u03a3\\u03c2]', '\\x{3c3}', '\\x{3c3}'],
+        ['ς', '[ς\\u03a3\\u03c3]', '\\x{3c2}', '\\x{3c2}'],
+        ['Σ', '[Σ\\u03c3\\u03c2]', '\\x{3a3}', '\\x{3a3}'],
+        ['μ', '[μ\\u039c\\u00b5]', '\\x{3bc}', '\\x{3bc}'],
+        // PostgreSQL alone would let these match I, i and k.
+        ['ı', '(?![Ii])ı', '\\x{131}', '\\x{131}'],
+        ['İ', '(?![i])İ', '\\x{130}', '\\x{130}'],
+        ['\u212a', '(?![k])\u212a', '\\x{212a}', '\\x{212a}'],
+        // MySQL alone would let these match each other, and ﬃ.
+        ['ss', 'ss', '[s]s', 'ss'],
+        ['ß', 'ß', '[\\x{df}]', '\\x{df}'],
+        ['OFFICE', 'OFFICE', 'O[F][F]ICE', 'OFFICE'],
+        // Not every PostgreSQL encoding has these, but phones type them.
+        ['don’t', 'don\\u2019t', 'don\\x{2019}t', 'don\\x{2019}t'],
+        ['😀', '\\U0001f600', '\\x{1f600}', '\\x{1f600}'],
+    ];
+
+    for (const [text, postgres, mysql, mariadb] of cases) {
+        it(text, () => {
+            const whole = { ...word(text), openStart: true, openEnd: true };
+
+            expect(patternFor(whole, POSTGRES)).toBe(postgres);
+            expect(patternFor(whole, MYSQL)).toBe(mysql);
+            expect(patternFor(whole, MARIADB)).toBe(mariadb);
+            expect(patternFor(whole)).toBe(text);
+        });
+    }
+
+    it('gives PostgreSQL exactly the forms that JavaScript matches', () => {
+        // JavaScript understands this spelling, except for the characters above
+        // U+FFFF, and without the `i` flag only the listed forms match.
+        for (let code = 0x80; code < 0x2000; code += 1) {
+            const character = String.fromCharCode(code);
+
+            if (regexFor(quoted('a')).test(`a${character}`)) {
+                continue; // a separator
+            }
+
+            const whole = {
+                ...word(character),
+                openStart: true,
+                openEnd: true,
+            };
+            const spelled = new RegExp(`^${patternFor(whole, POSTGRES)}$`);
+            const plain = new RegExp(`^${character}$`, 'i');
+
+            for (const form of [
+                character,
+                ...character.toLowerCase(),
+                ...character.toUpperCase(),
+                ...character.toUpperCase().toLowerCase(),
+            ]) {
+                expect(spelled.test(form), `${character} on ${form}`).toBe(
+                    plain.test(form),
+                );
+            }
+        }
     });
 });
 

@@ -3,8 +3,11 @@ import {
     backtrackingPatternFor,
     LIKE_ESCAPE,
     likePatternFor,
+    MARIADB,
+    MYSQL,
     patternFor,
-    SEPARATORS,
+    POSTGRES,
+    REDSHIFT,
 } from './pattern.js';
 import { resolveField } from './fields.js';
 
@@ -53,6 +56,7 @@ export interface SqlResult {
 interface DialectSpec {
     quote(identifier: string): string;
     placeholder(index: number): string;
+    /** Compares without regard to case, whatever the column's collation. */
     regexp(column: string, placeholder: string): string;
     /** Builds the regular expression in the form this engine runs best. */
     pattern(term: TermNode): string;
@@ -78,8 +82,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         quote: (identifier) => quoteWith(identifier, '"'),
         placeholder: (index) => `$${index}`,
         regexp: (column, placeholder) => `${column} ~* ${placeholder}`,
-        // An encoding other than UTF-8 rejects the characters themselves.
-        pattern: (term) => patternFor(term, SEPARATORS.unicodeEscapes),
+        pattern: (term) => patternFor(term, POSTGRES),
         pad: (column) => `' ' || ${column} || ' '`,
     },
     cockroachdb: {
@@ -99,8 +102,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         placeholder: (index) => `$${index}`,
         regexp: (column, placeholder) =>
             `REGEXP_INSTR(${column}, ${placeholder}, 1, 1, 0, 'i') != 0`,
-        // Only ASCII, because no other spelling has been tried on Redshift.
-        pattern: (term) => patternFor(term, SEPARATORS.ascii),
+        pattern: (term) => patternFor(term, REDSHIFT),
         pad: (column) => `' ' || ${column} || ' '`,
     },
     mysql: {
@@ -108,8 +110,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         placeholder: () => '?',
         regexp: (column, placeholder) =>
             `REGEXP_LIKE(${column}, ${placeholder}, 'i')`,
-        // A connection set to latin1 damages the characters themselves.
-        pattern: (term) => patternFor(term, SEPARATORS.bracedEscapes),
+        pattern: (term) => backtrackingPatternFor(term, MYSQL),
         // MySQL's || is a logical OR unless PIPES_AS_CONCAT is set.
         pad: (column) => `CONCAT(' ', ${column}, ' ')`,
     },
@@ -121,10 +122,7 @@ const DIALECTS: Record<SqlDialect, DialectSpec> = {
         // `(?i)` the collation of the column would decide. It uses PCRE, so it
         // backtracks.
         pattern: (term) => {
-            const pattern = backtrackingPatternFor(
-                term,
-                SEPARATORS.bracedEscapes,
-            );
+            const pattern = backtrackingPatternFor(term, MARIADB);
 
             return pattern === '' ? '' : `(?i)${pattern}`;
         },
