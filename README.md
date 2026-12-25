@@ -156,15 +156,22 @@ toPredicate(ast, {
 });
 ```
 
-A bare term only looks at **string** values, which is what `normalize` is for.
-A tagged term coerces numbers, booleans and dates on its own. MongoDB does not:
-its `$regex` only matches strings, so `worked:40` finds the number 40 here and
-not there. MongoDB also looks inside arrays of strings, which the predicate does
-not. Store such fields as strings when the two must agree.
+A bare term only looks at strings and lists of strings; `normalize` decides how
+anything else reads. A list matches when one of its strings does, as in MongoDB:
+`tags:red` finds a row whose tags are `["red", "blue"]`, and `NOT tags:red` does
+not. A quoted phrase has to be within one entry. Numbers in a list and lists
+inside a list are skipped, and a path such as `tags.label` looks at every object
+in the list.
+
+What still differs: a tagged term here coerces a number, boolean or date to
+text, but MongoDB's `$regex` only matches strings. So `worked:40` finds the
+number 40 here and not there. Store such fields as strings when the two must
+agree. The SQL backends do not look inside lists at all: they expect a text
+column, and PostgreSQL reports an error for an array or a number.
 
 Omitting `fields` puts the predicate in an ad-hoc mode: a bare term scans every
-top-level string value and any tag is allowed. Convenient for matching loose
-objects, but pass `fields` whenever the results must line up with the others.
+top-level string or list of strings and any tag is allowed. Convenient for
+matching loose objects, but pass `fields` whenever the results must line up with the others.
 
 ### `toMongo(ast, fields): MongoFilter`
 

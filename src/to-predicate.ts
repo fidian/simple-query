@@ -9,14 +9,14 @@ export interface PredicateOptions<T> {
      * outside the spec is rejected the same way.
      *
      * Omit it for ad-hoc matching against plain objects, where a bare term
-     * scans every top-level string value and any tag is allowed.
+     * scans every top-level string or list of strings and any tag is allowed.
      */
     fields?: FieldSpec;
 
     /**
      * Turns a row into the object that is actually searched. Use it to decide
-     * how non-strings read, since a bare term only ever looks at string
-     * values:
+     * how non-strings read, since a bare term only ever looks at strings
+     * and lists of strings:
      *
      *     normalize: (row) => ({
      *         enabled: String(row.enabled),   // false   -> "false"
@@ -30,36 +30,65 @@ export interface PredicateOptions<T> {
 type Matcher = (record: Record<string, unknown>) => boolean;
 
 /**
- * Walks a dotted path the way MongoDB does, so `hours.worked` means the same
- * thing to both backends.
+ * Whether any value at the end of a dotted path passes the test. Walks the path
+ * the way MongoDB does, so `hours.worked` means the same thing to both
+ * backends: in a list, the next key is looked up in each object the list holds,
+ * and a number also picks one entry. A list inside a list is not searched, not
+ * even when a number picks it.
  */
-function valueAt(record: Record<string, unknown>, path: string): unknown {
-    if (!path.includes('.')) {
-        return record[path];
+function someAt(
+    value: unknown,
+    keys: readonly string[],
+    index: number,
+    test: (value: unknown) => boolean,
+): boolean {
+    const key = keys[index];
+
+    if (key === undefined) {
+        return test(value);
     }
 
-    let current: unknown = record;
-
-    for (const key of path.split('.')) {
-        if (current === null || typeof current !== 'object') {
-            return undefined;
-        }
-
-        current = (current as Record<string, unknown>)[key];
+    if (value === null || typeof value !== 'object') {
+        return false;
     }
 
-    return current;
+    if (Array.isArray(value)) {
+        const picked = /^(0|[1-9]\d*)$/.test(key)
+            ? value[Number(key)]
+            : undefined;
+        const isInnerList = Array.isArray(picked) && index === keys.length - 1;
+
+        return (
+            (!isInnerList && someAt(picked, keys, index + 1, test)) ||
+            value.some(
+                (entry) =>
+                    !Array.isArray(entry) && someAt(entry, keys, index, test),
+            )
+        );
+    }
+
+    return someAt(
+        (value as Record<string, unknown>)[key],
+        keys,
+        index + 1,
+        test,
+    );
 }
 
-function asText(value: unknown): string | null {
-    if (typeof value === 'string') {
-        return value;
-    }
+/**
+ * Tests text, or each text in a list on its own, so that a phrase never spans
+ * two entries. Anything else in the list is skipped, as MongoDB does.
+ */
+function testText(regex: RegExp, value: unknown): boolean {
+    return Array.isArray(value)
+        ? value.some((entry) => typeof entry === 'string' && regex.test(entry))
+        : typeof value === 'string' && regex.test(value);
+}
 
-    if (value === null || value === undefined) {
-        return null;
-    }
-
+/**
+ * The text of a number, boolean or date. Other values are returned unchanged.
+ */
+function coerce(value: unknown): unknown {
     // A tagged term is explicit about what it is looking at, so coercing is
     // helpful rather than surprising. Bare terms stay strings-only.
     if (
@@ -75,7 +104,7 @@ function asText(value: unknown): string | null {
         return Number.isNaN(value.getTime()) ? null : value.toISOString();
     }
 
-    return null;
+    return value;
 }
 
 function compile(
@@ -89,35 +118,24 @@ function compile(
             const regex = regexFor(node);
 
             if (scope !== null) {
-                const path = scope;
+                const keys = scope.split('.');
+                const test = (value: unknown) => testText(regex, coerce(value));
 
-                return (record) => {
-                    const text = asText(valueAt(record, path));
-
-                    return text === null ? false : regex.test(text);
-                };
+                return (record) => someAt(record, keys, 0, test);
             }
 
             if (fields) {
-                const searchable = fields.searchable;
+                const searchable = fields.searchable.map((path) =>
+                    path.split('.'),
+                );
+                const test = (value: unknown) => testText(regex, value);
 
                 return (record) =>
-                    searchable.some((path) => {
-                        const value = valueAt(record, path);
-
-                        return typeof value === 'string' && regex.test(value);
-                    });
+                    searchable.some((keys) => someAt(record, keys, 0, test));
             }
 
-            return (record) => {
-                for (const value of Object.values(record)) {
-                    if (typeof value === 'string' && regex.test(value)) {
-                        return true;
-                    }
-                }
-
-                return false;
-            };
+            return (record) =>
+                Object.values(record).some((value) => testText(regex, value));
         }
 
         case 'scope':

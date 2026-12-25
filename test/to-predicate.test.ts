@@ -137,6 +137,61 @@ describe('toPredicate value coercion', () => {
     });
 });
 
+describe('toPredicate and lists', () => {
+    const fields: FieldSpec = {
+        searchable: ['tags'],
+        taggable: {
+            tags: 'tags',
+            label: 'tags.label',
+            first: 'tags.0',
+        },
+    };
+
+    // What MongoDB 8 returned for the same filters and documents.
+    const cases: { query: string; tags: unknown; found: boolean }[] = [
+        { query: 'red', tags: ['red', 'blue'], found: true },
+        { query: 'NOT red', tags: ['red', 'blue'], found: false },
+        { query: 'tags:red', tags: ['red', 'blue'], found: true },
+        { query: 'tags:(NOT red)', tags: ['red', 'blue'], found: false },
+        { query: 'NOT red', tags: ['blue'], found: true },
+        // Two words may be in different entries, but a phrase may not.
+        { query: 'red blue', tags: ['red', 'blue'], found: true },
+        { query: '"red blue"', tags: ['red', 'blue'], found: false },
+        { query: '"red blue"', tags: ['green', 'a red blue b'], found: true },
+        { query: 'red', tags: [], found: false },
+        { query: 'NOT red', tags: [], found: true },
+        { query: '*', tags: [], found: false },
+        { query: '*', tags: [''], found: true },
+        // Only the text in a mixed list counts.
+        { query: 'red', tags: [40, true, null, 'red'], found: true },
+        { query: 'tags:40', tags: [40, 'red'], found: false },
+        // A list inside a list is not searched.
+        { query: 'red', tags: [['red']], found: false },
+        { query: 'tags:red', tags: [['red'], 'blue'], found: false },
+        { query: 'red', tags: [{ label: 'red' }], found: false },
+        // A path goes through the objects in a list.
+        { query: 'label:red', tags: [{ label: 'red' }], found: true },
+        { query: 'label:red', tags: [1, { label: ['red'] }], found: true },
+        { query: 'label:red', tags: [[{ label: 'red' }]], found: false },
+        { query: 'first:red', tags: ['red', 'blue'], found: true },
+        { query: 'first:blue', tags: ['red', 'blue'], found: false },
+        { query: 'first:red', tags: [['red']], found: false },
+        { query: 'first:red', tags: [{ 0: 'red' }], found: true },
+        { query: 'first:red', tags: { 0: 'red' }, found: true },
+    ];
+
+    for (const { query, tags, found } of cases) {
+        it(`${query} on ${JSON.stringify(tags)}`, () => {
+            expect(toPredicate(parse(query), { fields })({ tags })).toBe(found);
+        });
+    }
+
+    it('scans lists of strings when no spec is given', () => {
+        expect(toPredicate(parse('red'))({ a: 1, b: ['x', 'red'] })).toBe(true);
+        expect(toPredicate(parse('red'))({ a: 1, b: [['red']] })).toBe(false);
+    });
+});
+
 describe('toPredicate field resolution', () => {
     it('lets a tag name a searchable field even with no taggable map', () => {
         const matches = toPredicate(parse('name:x'), {
