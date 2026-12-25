@@ -381,6 +381,8 @@ describe('characters outside ASCII are word characters', () => {
         { query: '"red blue"', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '“red blue”', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '”red blue“', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '„red blue“', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '„blue red“', expected: [] },
         { query: '“blue red”', expected: [] },
         { query: 'red—blue', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '大阪', expected: ['東京！大阪'] },

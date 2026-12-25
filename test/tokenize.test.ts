@@ -31,7 +31,7 @@ describe('tokenize', () => {
     });
 
     it('accepts curly double quotes, either way round', () => {
-        for (const open of '“”') {
+        for (const open of '“”„') {
             for (const close of '“”') {
                 expect(tokenize(`x${open}a "b${close}c`)).toEqual([
                     { kind: 'term', value: 'x', quoted: false, position: 0 },
@@ -59,6 +59,24 @@ describe('tokenize', () => {
 
     it('does not end a curly phrase at a straight quote', () => {
         expect(() => tokenize('“red blue"')).toThrow(ParseError);
+        expect(() => tokenize('„red blue"')).toThrow(ParseError);
+    });
+
+    it('does not end a phrase at a low quote', () => {
+        expect(() => tokenize('„red blue„')).toThrow(ParseError);
+        expect(() => tokenize('„red blue')).toThrow(ParseError);
+        expect(tokenize('“a „b”')).toEqual([
+            { kind: 'term', value: 'a „b', quoted: true, position: 0 },
+        ]);
+    });
+
+    it('reads a German phrase after a tag', () => {
+        expect(tokenize('name:„rot blau“ OR grün')).toEqual([
+            { kind: 'tag', name: 'name', position: 0 },
+            { kind: 'term', value: 'rot blau', quoted: true, position: 5 },
+            { kind: 'or', position: 16 },
+            { kind: 'term', value: 'grün', quoted: false, position: 19 },
+        ]);
     });
 
     it('escapes a curly quote with a backslash', () => {

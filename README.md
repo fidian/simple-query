@@ -56,10 +56,12 @@ toString(ast);   // '(TEST AND YORK*)'
 | `name:(NOT "Tyler")` | Negation inside a tag needs the parentheses. |
 
 A phrase can also be written in straight single quotes, or in the curly double
-quotes that phones and word processors insert unasked: “ or ” starts it and
-either one ends it. A phrase in straight quotes only ends at the same straight
-quote. A backslash makes the next character part of the phrase, whatever it is.
-The single curly quotes, ‘ and ’, do not quote anything.
+quotes that phones and word processors insert unasked. “, ” or „ starts such a
+phrase and “ or ” ends it, so “English”, „German“ and „Polish” quotes all work. A
+phrase in straight quotes only ends at the same straight quote, and one in curly
+quotes only at a curly one: `„red blue"` is a `ParseError`. A backslash makes the
+next character part of the phrase, whatever it is. The single curly quotes, ‘, ’
+and ‚, do not quote anything.
 
 Matching is case-insensitive throughout. `AND`, `OR` and `NOT` are recognized in
 any case. Precedence is the usual one: `NOT` binds tighter than `AND`, which
@@ -378,7 +380,8 @@ builds the plain one for the other SQL engines, which do not backtrack.
 - **Characters outside ASCII are part of a word.** `café` no longer finds "caf"
   or "cafeteria", and `日本` no longer finds every row. Common punctuation and
   spaces outside ASCII still separate words.
-- **“ and ” quote a phrase.** A curly quote without a partner is a `ParseError`.
+- **“ ”, „ “ and „ ” quote a phrase.** A curly quote without a partner is a
+  `ParseError`.
   Such quotes inside straight quotes are plain text, as before.
 - **`toPredicate` looks inside lists of text.** `tags:red` finds a row with the
   tags `["red", "blue"]`, so `NOT tags:red` no longer does.

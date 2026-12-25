@@ -15,6 +15,8 @@ const WHITESPACE = ' \n\r\t\f\v';
  * What starts a phrase, and what ends it. Phones and word processors turn
  * straight quotes into curly ones, and do not always turn the first one the
  * right way, so either curly double quote starts a phrase and either ends it.
+ * The low one only starts a phrase: „German“ ends with the quote that starts an
+ * “English” one, and „Polish” with the other.
  *
  * A straight quote is only ended by the same one. An application that puts text
  * into a query escapes just the quote it uses, and a phrase that ended at
@@ -26,6 +28,7 @@ const QUOTES: ReadonlyMap<string, string> = new Map([
     ["'", "'"],
     ['\u201c', '\u201c\u201d'],
     ['\u201d', '\u201c\u201d'],
+    ['\u201e', '\u201c\u201d'],
 ]);
 
 /**
