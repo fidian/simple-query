@@ -12,15 +12,27 @@ export type Token =
 const WHITESPACE = ' \n\r\t\f\v';
 
 /**
- * The double quotes. Phones and word processors replace the straight one with
- * the curly ones, sometimes only on one side, so any of them starts a phrase
- * and any of them ends it. The single curly quotes are not included, because
- * U+2019 is also an apostrophe.
+ * What starts a phrase, and what ends it. Phones and word processors turn
+ * straight quotes into curly ones, and do not always turn the first one the
+ * right way, so either curly double quote starts a phrase and either ends it.
+ *
+ * A straight quote is only ended by the same one. An application that puts text
+ * into a query escapes just the quote it uses, and a phrase that ended at
+ * another character would let the rest of that text change the query. The
+ * single curly quotes are not included, because U+2019 is also an apostrophe.
  */
-const DOUBLE_QUOTES = '"\u201c\u201d';
+const QUOTES: ReadonlyMap<string, string> = new Map([
+    ['"', '"'],
+    ["'", "'"],
+    ['\u201c', '\u201c\u201d'],
+    ['\u201d', '\u201c\u201d'],
+]);
 
-/** Ends a bare word. Quotes stop one too, so `name:"a b"` splits cleanly. */
-const TERMINATORS = `${WHITESPACE}()${DOUBLE_QUOTES}`;
+/**
+ * Ends a bare word. Double quotes stop one too, so `name:"a b"` splits cleanly,
+ * but the apostrophe in "don't" does not.
+ */
+const TERMINATORS = `${WHITESPACE}()${[...QUOTES.keys()].join('').replace("'", '')}`;
 
 /**
  * A tag name, followed by the colon that marks it. Anchored with the sticky
@@ -35,15 +47,15 @@ const TAG = /[A-Za-z_][A-Za-z0-9_.]*:/y;
 function readQuoted(
     query: string,
     start: number,
+    closing: string,
 ): { value: string; next: number } {
-    const quotes = query.charAt(start) === "'" ? "'" : DOUBLE_QUOTES;
     let position = start + 1;
     let value = '';
 
     while (position < query.length) {
         const character = query.charAt(position);
 
-        if (quotes.includes(character)) {
+        if (closing.includes(character)) {
             return { value, next: position + 1 };
         }
 
@@ -126,9 +138,11 @@ export function tokenize(query: string): Token[] {
             continue;
         }
 
-        if (character === "'" || DOUBLE_QUOTES.includes(character)) {
+        const closing = QUOTES.get(character);
+
+        if (closing !== undefined) {
             const start = position;
-            const quoted = readQuoted(query, position);
+            const quoted = readQuoted(query, position, closing);
             tokens.push({
                 kind: 'term',
                 value: quoted.value,

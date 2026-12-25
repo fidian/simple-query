@@ -33,8 +33,8 @@ describe('toString', () => {
         expect(toString(parse('"a \\"b\\" c"'))).toBe('"a \\"b\\" c"');
     });
 
-    it('escapes curly double quotes inside a quoted term', () => {
-        expect(toString(parse("'a “b” c'"))).toBe('"a \\“b\\” c"');
+    it('keeps curly double quotes inside a quoted term', () => {
+        expect(toString(parse("'a “b” c'"))).toBe('"a “b” c"');
     });
 
     it('escapes a backslash inside a quoted term', () => {

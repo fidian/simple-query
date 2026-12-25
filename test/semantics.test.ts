@@ -360,6 +360,8 @@ describe('characters outside ASCII are word characters', () => {
         'back\\slash',
         '[x] $5',
         '',
+        'nul\0byte',
+        '京都・奈良',
     ];
     const fields: FieldSpec = { searchable: ['name'] };
     const cases: { query: string; expected: string[] }[] = [
@@ -378,7 +380,7 @@ describe('characters outside ASCII are word characters', () => {
         { query: 'blue', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '"red blue"', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '“red blue”', expected: ['red—blue', 'red\u00a0blue'] },
-        { query: '”red blue"', expected: ['red—blue', 'red\u00a0blue'] },
+        { query: '”red blue“', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '“blue red”', expected: [] },
         { query: 'red—blue', expected: ['red—blue', 'red\u00a0blue'] },
         { query: '大阪', expected: ['東京！大阪'] },
@@ -396,6 +398,8 @@ describe('characters outside ASCII are word characters', () => {
         { query: 'back\\slash', expected: ['back\\slash'] },
         { query: '[x', expected: ['[x] $5'] },
         { query: '$5', expected: ['[x] $5'] },
+        { query: 'byte', expected: ['nul\0byte'] },
+        { query: '奈良', expected: ['京都・奈良'] },
         { query: "don't", expected: ["don't"] },
         { query: 'don’t', expected: ['don’t'] },
     ];

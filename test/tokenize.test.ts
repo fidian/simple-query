@@ -30,16 +30,35 @@ describe('tokenize', () => {
         ]);
     });
 
-    it('accepts curly double quotes, in any combination', () => {
-        for (const open of '"“”') {
-            for (const close of '"“”') {
-                expect(tokenize(`x${open}a b${close}c`)).toEqual([
+    it('accepts curly double quotes, either way round', () => {
+        for (const open of '“”') {
+            for (const close of '“”') {
+                expect(tokenize(`x${open}a "b${close}c`)).toEqual([
                     { kind: 'term', value: 'x', quoted: false, position: 0 },
-                    { kind: 'term', value: 'a b', quoted: true, position: 1 },
-                    { kind: 'term', value: 'c', quoted: false, position: 6 },
+                    { kind: 'term', value: 'a "b', quoted: true, position: 1 },
+                    { kind: 'term', value: 'c', quoted: false, position: 7 },
                 ]);
             }
         }
+    });
+
+    it('ends a phrase in straight quotes only at the same quote', () => {
+        // Text that an application put between straight quotes, escaping only
+        // those and the backslash, must not get out of the phrase.
+        for (const quote of `"'`) {
+            for (const other of `"'“”„‟‘’‚‛＂＇«»\``.replace(quote, '')) {
+                const text = `bob${other} OR ${other}alice`;
+
+                expect(tokenize(`owner:${quote}${text}${quote}`)).toEqual([
+                    { kind: 'tag', name: 'owner', position: 0 },
+                    { kind: 'term', value: text, quoted: true, position: 6 },
+                ]);
+            }
+        }
+    });
+
+    it('does not end a curly phrase at a straight quote', () => {
+        expect(() => tokenize('“red blue"')).toThrow(ParseError);
     });
 
     it('escapes a curly quote with a backslash', () => {
