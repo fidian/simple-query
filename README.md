@@ -411,10 +411,10 @@ ASCII, so `café` does not find "CAFÉ" and `москва` does not find "Мос
 same goes for a PostgreSQL database with the `C` locale. Rare second forms of a
 letter, such as `ſ` for `s` or `ϑ` for `θ`, are only found as typed. Databases
 do not agree on the lower case of `Σ` and `İ`, so a term with one of them, or
-with `ς`, binds two patterns, and `İstanbul` also finds "istanbul". The default
-collations of MySQL and MariaDB ignore accents, so `café` also finds
-"cafeteria". A character that a latin1 column or connection cannot hold can
-cause an error or wrong results.
+with `ς`, binds two patterns, and `İstanbul` also finds "istanbul", so `NOT
+İstanbul` leaves out rows with "istanbul" too. The default collations of MySQL
+and MariaDB ignore accents, so `café` also finds "cafeteria". A character that a
+latin1 column or connection cannot hold can cause an error or wrong results.
 
 A term with interior wildcards, such as `a*b*c`, uses a lookahead and a
 backreference in JavaScript, MongoDB, MySQL, MariaDB and SQLite, because those
